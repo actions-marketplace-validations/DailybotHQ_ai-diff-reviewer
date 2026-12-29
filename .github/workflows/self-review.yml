@@ -101,7 +101,7 @@ jobs:
     steps:
       # The decide step resolves the expected leg ids with the runtime's own
       # functions, so it needs the checkout (read-only, no credentials kept).
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -278,7 +278,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           # Don't persist GITHUB_TOKEN into .git/config: the CLI legs run with
@@ -473,7 +473,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
