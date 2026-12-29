@@ -82,7 +82,7 @@ Keep branch names short. Long branches show up in `gh pr view` and break termina
 - **Default prompt:** `prompts/default.md`. Keep one. Don't fork into multiple defaults.
 - **User-facing docs:** `docs/STRICTNESS.md`, `docs/PROMPTS.md`, `docs/PROVIDERS.md`. Each ~300–500 lines max; split if longer.
 - **Contributor docs:** `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, etc.
-- **Examples:** `examples/<scenario>.yml`. One file per scenario, with comments explaining the intent. Keep them runnable as-is — they pin `DailybotHQ/ai-diff-reviewer@v2`.
+- **Examples:** `examples/<scenario>.yml`. One file per scenario, with comments explaining the intent. Keep them runnable as-is — they pin `DailybotHQ/ai-diff-reviewer@v3`.
 - **AI-agent config:** `.agents/`. Edit there, never at `.claude/...`. The `.claude` symlink is for back-compat only.
 
 ## English only
@@ -119,7 +119,7 @@ See [TESTING_GUIDE.md](TESTING_GUIDE.md). The summary:
 
 - `py_compile` is the static gate.
 - `actionlint` is the workflow gate.
-- The stdlib `unittest` suite in `tests/` is the unit gate (720 tests across 17 files as of v2.1.0, no third-party deps).
+- The stdlib `unittest` suite in `tests/` is the unit gate (1152 tests across 64 files as of v3.3.0, no third-party deps).
 - `cli-install-smoke` is the CLI-installer gate (matrix over the four agent-runner providers: `claude-code`, `cursor`, `codex`, `grok`).
 - `self-review.yml` is the integration gate (always-on Anthropic baseline plus scoped CLI-provider dogfooding for provider-sensitive changes).
 

@@ -1,7 +1,7 @@
 ---
 name: deepworkplan-addon-dailybot
-description: Optional DeepWorkPlan addon that connects an AI-first repo to the developer's Dailybot team — installing (with consent) the Dailybot agent skill (DailybotHQ/agent-skill, currently 3.10.3) and/or the Dailybot CLI (DailybotHQ/cli, >= 3.7.0), wiring the plan lifecycle into best-effort agent updates - kickoff when a plan starts, significant task completions, a blocked report when an unattended run halts, and a milestone on plan completion - with payloads derived from the plan's state layer, and optionally committing the Dailybot skill's deterministic hook enforcement (dailybot hook lifecycle hooks) so the agent harness itself reminds agents about unreported work. Opt-in, never required, never blocks the work, reconciles existing setups instead of clobbering them, and defers all auth to the Dailybot skill's own consent flow. Use when the developer or team already uses Dailybot and wants DWP progress visible to humans.
-version: "5.3.0"
+description: Optional DeepWorkPlan addon that connects an AI-first repo to the developer's Dailybot team — installing (with consent) the Dailybot agent skill (DailybotHQ/agent-skill, currently 3.25.2) and/or the Dailybot CLI (DailybotHQ/cli, >= 3.9.0), wiring the plan lifecycle into best-effort agent updates - kickoff when a plan starts, significant task completions, a blocked report when an unattended run halts, and a milestone on plan completion - with payloads derived from the plan's state layer, and optionally committing the Dailybot skill's deterministic hook enforcement (dailybot hook lifecycle hooks) so the agent harness itself reminds agents about unreported work. Opt-in, never required, never blocks the work, reconciles existing setups instead of clobbering them, and defers all auth to the Dailybot skill's own consent flow. Use when the developer or team already uses Dailybot and wants DWP progress visible to humans.
+version: "8.1.4"
 documentation_url: https://deepworkplan.com
 user-invocable: true
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write
@@ -17,11 +17,13 @@ be AI-first, and it **never blocks** the actual work.
 
 > ## The rule that overrides everything: this addon DEFERS, it does not reinvent
 >
-> The official **Dailybot agent skill** (currently **3.10.3**) already owns
+> The official **Dailybot agent skill** (currently **3.25.2**) already owns
 > install, consent, auth, context detection, the writing style, and the
-> non-blocking guarantee. It exposes **14 coordinated capabilities** (report,
+> non-blocking guarantee. It exposes **18 coordinated capabilities** (report,
 > ask, messages, email, chat, conversations, health, check-ins, kudos, teams,
-> forms, workflows, report channels, per-repo API keys) — but **this addon's job is narrow**: (1)
+> forms, workflows, report channels, per-repo API keys, organization labels,
+> featured stars, and Plan — a Beta workspace surface under `dailybot plan` that
+> needs CLI `>= 3.25.0` and sits outside this addon) — but **this addon's job is narrow**: (1)
 > **offer** to install the Dailybot skill/CLI through their own consent flows,
 > and (2) **wire** the optional **report** sub-skill into DWP `execute`/plan
 > lifecycle. It MUST NOT duplicate, bypass, or weaken any Dailybot consent or
@@ -100,8 +102,8 @@ without their explicit acceptance** — and where the Dailybot skill's own conse
 flow applies, defer to it rather than prompting yourself.
 
 - **Dailybot agent skill** (the recommended path — it brings the consent/auth
-  flow and the full 14-capability pack; currently **3.10.3**):
-  - `npx --yes skills add DailybotHQ/agent-skill@v3.10.3 --skill dailybot -y`
+  flow and the full 18-capability pack; currently **3.25.2**):
+  - `npx --yes skills add https://github.com/DailybotHQ/agent-skill/tree/v3.25.2 --skill dailybot -y`
     (cross-agent, recommended — **pinned to a published tag** so the exact
     content is reproducible; both `--yes` and `-y` are required in non-TTY
     contexts), or
@@ -116,13 +118,14 @@ flow applies, defer to it rather than prompting yourself.
   > an unverifiable fetch-and-execute dependency (the shape Snyk W012 / Socket
   > flag), with no version, no checksum, and no rollback path.
 - **Dailybot CLI** (the underlying bridge, from
-  [`DailybotHQ/cli`](https://github.com/DailybotHQ/cli); minimum **`>= 3.7.0`**
-  for the whole skill pack; the skill installs it on first use via its own
+  [`DailybotHQ/cli`](https://github.com/DailybotHQ/cli); minimum **`>= 3.9.0`**
+  for the whole skill pack — current published release **3.25.2**; the skill
+  installs it on first use via its own
   SHA-256-verified consent flow — you generally do **not** install it separately,
-  but these are the supported paths if asked):
+  but these are the supported paths if asked; the pack's **Plan** (Beta) sub-skill, `dailybot plan ...`, is outside this addon and needs **`>= 3.25.0`**):
   - **Package-manager paths (preferred — pinned + checksum-verified by the
     package registry)**:
-    - `pip install 'dailybot-cli>=3.7.0'` (Python 3.10+), or
+    - `pip install 'dailybot-cli>=3.9.0'` (Python 3.10+), or
     - `brew install dailybothq/tap/dailybot` (macOS).
   - **Vendor's verified installer flow** (macOS / Linux / Windows) — the
     Dailybot skill's
@@ -158,8 +161,10 @@ This is the integration value. Reasoning guidance is in
   2. **Significant task** (MAY, regular) — a feature/bug fix/major refactor
      completes; intermediate setup tasks are never reported.
   3. **Blocked** (SHOULD, regular with `blockers`) — the plan halts on a stop
-     condition and `state.json.blocked` is populated (typical of unattended
-     runs): the team sees *what is stuck and what it needs* in the standup
+     condition and `state.json.blocked` is populated — on a v8 plan,
+     `state.json.blocker` (the v8 snapshot has no `blocked` object, and its
+     held task reads `blocked`, not `in_progress`) — typical of unattended
+     runs: the team sees *what is stuck and what it needs* in the standup
      instead of discovering a silent overnight halt.
   4. **Completion** (SHOULD, the only **milestone**) — via the dailybot
      `report` sub-skill (`dailybot agent update ... --milestone --json-data
@@ -172,7 +177,9 @@ This is the integration value. Reasoning guidance is in
 - Where the plan carries the machine-readable state layer
   (`../../spec/PLAN_STATE.md`), derive the `--json-data` payload from
   `state.json`: `completed` from completed tasks (phrased as outcomes),
-  `in_progress` from the current task, `blockers` from `state.json.blocked`.
+  `in_progress` from the current task, `blockers` from `state.json.blocked`
+  (on a v8 plan, `state.json.blocker`, and the blocked task is the current
+  one).
 - Every event MUST be **best-effort and conditional**: it fires only if the
   Dailybot skill/CLI is present, authenticated and reporting is authorized, and it **MUST NOT block**
   `create` or `execute` if Dailybot is absent, unauthenticated, or unreachable —
@@ -189,7 +196,7 @@ This is the integration value. Reasoning guidance is in
 
 ### Step 3b — Offer deterministic hook enforcement (OPT-IN, defer to the Dailybot skill)
 The lifecycle wiring above is prompt-layer: it relies on the model remembering
-to report. With `dailybot-cli` **>= 3.7.0** (included in the current **3.10.3**
+to report. With `dailybot-cli` **>= 3.9.0** (included in the current **3.25.2**
 skill pack), the Dailybot skill ships **deterministic hook enforcement**
 (`report/hooks.md`): harness lifecycle hooks (`dailybot hook session-start |
 activity | post-commit | stop | dismiss`) backed by a local per-repo report
@@ -198,7 +205,7 @@ end of turn — even in long unattended sessions where prompt instructions decay
 This is the strongest version of the visibility this addon exists for.
 
 - **Offer it** (consent-gated, show the exact config before writing) when
-  `dailybot --version` reports **>= 3.7.0**: commit the repo-level hook config —
+  `dailybot --version` reports **>= 3.9.0**: commit the repo-level hook config —
   Claude Code `.claude/settings.json` (or `.agents/settings.json` where
   `.claude → .agents`), Cursor `.cursor/hooks.json` (or via `.cursor → .agents`),
   other harnesses per the
@@ -217,14 +224,14 @@ This is the strongest version of the visibility this addon exists for.
   deterministic backstop when a lifecycle event was missed. A hook reminder
   mid-plan is answered with either a lifecycle-appropriate report or
   `dailybot hook dismiss` — never ignored, never blocking.
-- **Degrade gracefully.** CLI below 3.7.0 → skip this step (the Step 3 wiring
+- **Degrade gracefully.** CLI below 3.9.0 → skip this step (the Step 3 wiring
   stands alone) and mention `dailybot upgrade` once. The `dailybot hook`
   commands are local-only and always exit 0, so installing them cannot violate
   the never-block rule; they also respect `.dailybot/disabled`.
 
 ### Step 4 — Validate (SPEC §Validation)
 Run the validation checklist and report: whether the skill/CLI is present (skill
-**>= 3.10.3** recommended, CLI **>= 3.7.0**), that auth was deferred (not
+**>= 3.23.3** recommended, CLI **>= 3.9.0**), that auth was deferred (not
 reinvented), that the report step is wired as **optional + non-blocking**,
 whether hook enforcement was offered/installed, the identity source if any, and
 any deferred items.

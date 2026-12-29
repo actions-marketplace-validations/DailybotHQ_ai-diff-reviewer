@@ -209,8 +209,10 @@ the pre-release version. Fix that in one PR:
 git checkout main && git pull
 git checkout -b chore/refresh-vendored-vX.Y.Z
 
-npx --yes skills add "DailybotHQ/ai-diff-reviewer@vX.Y.Z" \
-  --skill ai-diff-reviewer --force
+# skills 1.11.0 rejects `--force` on `add` and overwrites an existing
+# install by default; the tree URL pins the tag on every CLI version.
+npx --yes skills@1.11.0 add "https://github.com/DailybotHQ/ai-diff-reviewer/tree/vX.Y.Z" \
+  --skill ai-diff-reviewer -y
 
 # Verify the vendored SKILL.md matches the just-published tag.
 VENDORED=$(sed -nE 's/^version:[[:space:]]*"([^"]+)".*/\1/p' \
@@ -232,6 +234,90 @@ under squash-merge (see the Step 3 warning above). The `[skip release]`
 marker on the pre-squash commit is belt-and-suspenders only.
 
 ---
+
+## Release skipped by the eval gate (v3, BC-02)
+
+**Symptom:** `auto-release.yml` Step 1.5 prints one of
+
+```text
+release-gate: eval-verdict-missing — no verdict matches runtime content … + prompt …
+release-gate: eval-verdict-stale — <file>: computed_at … is older than 30 days
+release-gate: eval-verdict-blocking — <file>: <blocking findings>
+```
+
+A fourth line, `release-gate: eval-gate-error — <exception>`, means the gate
+**itself** could not run (missing `scripts/reviewer.py` or `prompts/default.md`
+at the candidate, an unreadable verdict file, a bug in the gate). The step
+then fails with `::error::`, `blocked=true` and `reason=eval-gate-error` — an
+infrastructure fault is never reported as "no verdict". Fix the cause and re-run the workflow.
+
+and every later step is skipped (`steps.version.outputs.skip` is empty, so
+Step 2.5 onward never run). Nothing was tagged or pushed — this is a clean
+skip, not a partial release.
+
+**What the gate checks** (`tests/eval/release_gate.py`): the newest
+`verdict/1.0` under `tests/eval/records/verdicts/` whose
+`candidate_content_sha256` equals SHA-256 of `scripts/reviewer.py` on the
+candidate commit and whose `prompt_sha256` equals SHA-256 of
+`prompts/default.md`. Docs-only commits after the measured commit still
+match; any runtime or prompt change needs a new verdict. **Newest matching
+verdict only:** when several verdicts share the candidate's hashes (for
+example a trees-only campaign and a PR campaign measured on the same
+commit), the one with the latest `computed_at` decides — a later blocking
+verdict freezes the cut and a later non-blocking one unlocks it, regardless
+of which campaign was larger. Name the campaign in `--baseline-ref` and keep
+one verdict per release candidate to avoid surprises.
+
+**Recovery:**
+
+1. `missing` — dispatch `eval-campaign.yml` on the candidate branch with a
+   `budget_usd` and `baseline` (the stored baseline campaign's records dir);
+   the workflow opens a PR with the verdict file; merge it (`[skip release]`
+   is in its commit message); push a no-op or the next change to `main` to
+   re-trigger the release.
+2. `stale` — same as missing: re-run the campaign; a verdict is trusted for
+   30 days (`--max-age-days`).
+3. `blocking` — read the verdict's `blocking` list (recall regression,
+   widened determinism, unknown usage on a first-party lane). Fix the
+   regression, re-measure, and only then release. Do **not** delete or edit
+   the blocking verdict; a newer non-blocking verdict for the fixed content
+   supersedes it.
+
+The gate never fails the workflow red; it skips the release so the log
+explains itself. `[skip release]` commits bypass the whole job as before.
+
+## The v2 maintenance line (`release/v2`, six months from `v3.0.0`)
+
+When `v3.0.0` is published `release.yml` starts moving `v3` and **`v2` stops
+moving** at the last `v2.x.y` (`v2.5.1`). Consumers pinned to `@v2` see
+nothing change; the tags `v2.0.0` … `v2.5.1` stay resolvable forever (Rule #8:
+never delete a tag).
+
+**What `release/v2` receives** (RFC-07 § Tag and maintenance policy, RFC-08
+D-09): security fixes and provider-catalog breakages (a vendor renames or
+retires a model id) for **six months** after the `v3.0.0` release date — no
+features, no contract changes. The branch is created once, from the last v2
+release tag:
+
+```bash
+git fetch origin --tags
+git checkout -b release/v2 v2.5.1
+git push origin release/v2
+```
+
+**Cutting a `v2.x.y` from the branch.** `auto-release.yml` only runs on
+`main`, so a maintenance release is cut by hand from `release/v2` with the
+`/release` procedure (`.agents/commands/release.md`): bump `version:` in
+`skills/ai-diff-reviewer/SKILL.md`, stamp `CHANGELOG.md`, tag `v2.x.y`, push
+the tag, publish the GitHub Release. `release.yml` then moves `v2` onto it
+(its pre-release guard only skips tags containing `-`). Do **not** move `v2`
+onto anything cut from `main` — a v3 runtime under the `v2` alias is the
+failure the two lines exist to prevent. The v2 dogfood workflow on the
+branch stays as it was at `v2.5.1`.
+
+**End of life.** Six months after `v3.0.0`, stop cutting from the branch;
+leave it in place (it documents the line), leave the tags, and add a line
+under `## [Unreleased]` of the branch's CHANGELOG saying the line is closed.
 
 ## Preventing the recurrence
 
@@ -360,6 +446,10 @@ reads, `git log --format=%s`). Prevention: never write the literal marker in a
 commit body unless you mean it — spell it `skip-release marker` in prose.
 
 ---
+
+## Release assets and SHA256SUMS
+
+Since the public repository standard, Step 4 takes the release notes from the tag's CHANGELOG section (`.github/scripts/changelog_section.py`; the commit list is the fallback) and Step 4.5 builds `ai-diff-reviewer-vX.Y.Z.tar.gz` and `.zip` from the tag with `git archive`, writes `SHA256SUMS` and verifies it before Step 5 attaches all three (`fail_on_unmatched_files: true`). Tags containing `-` are published as pre-releases. If a release was created without assets (for example a re-run after a partial failure), rebuild them locally from the tag with the same two `git archive` commands, run `sha256sum ai-diff-reviewer-vX.Y.Z.* > SHA256SUMS`, and upload with `gh release upload vX.Y.Z <files>`. Consumers verify with `sha256sum -c SHA256SUMS`.
 
 ## Contact
 

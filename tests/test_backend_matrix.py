@@ -62,6 +62,14 @@ class RunnerBackendMatrixTests(unittest.TestCase):
         "https://api.z.ai/api/anthropic": "zai",
         "https://api.x.ai/v1": "xai",
         "https://myres.openai.azure.com/openai/v1": "azure",
+        # v2.4.0 backends — the constructability net must cover every
+        # registered kind, not only the pre-expansion vendors.
+        "https://api.deepseek.com": "deepseek",
+        "https://api.moonshot.ai/v1": "moonshot",
+        "https://api.minimax.io/v1": "minimax",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1": "qwen",
+        "https://generativelanguage.googleapis.com/v1beta/openai": "gemini",
+        "https://openrouter.ai/api/v1": "openrouter",
         "https://gw.example.com/v1": "custom",
     }
 
@@ -76,6 +84,23 @@ class RunnerBackendMatrixTests(unittest.TestCase):
                     provider = reviewer.build_provider(pid, api_key="sk-test", model="", api_base=base)
                     self.assertEqual(provider.profile.kind, expected, (pid, base))
                     self.assertEqual(provider.PROVIDER_ID, pid)
+
+    def test_bedrock_base_is_anthropic_runner_only(self) -> None:
+        # The SigV4 InvokeModel wire lives on the anthropic runner alone:
+        # every other runner fails fast, and the anthropic cell constructs.
+        base = "https://bedrock-runtime.us-east-1.amazonaws.com"
+        for pid in self.RUNNERS:
+            if pid == "anthropic":
+                with mock.patch.object(reviewer, "log"):
+                    prov = reviewer.build_provider(
+                        pid, api_key="sk-test", model="m", api_base=base
+                    )
+                self.assertEqual(prov.profile.kind, "bedrock")
+            else:
+                with self.assertRaises(ValueError):
+                    reviewer.build_provider(
+                        pid, api_key="sk-test", model="m", api_base=base
+                    )
 
     def test_default_profiles_have_stable_kinds(self) -> None:
         self.assertEqual(
@@ -103,7 +128,7 @@ class RunnerBackendMatrixTests(unittest.TestCase):
 
     def test_claude_code_oauth_token_with_custom_backend_fails_fast(self) -> None:
         with mock.patch.object(reviewer, "log"):
-            provider = reviewer.build_provider("claude-code", api_key="sk-ant-oat01-abc", model="", api_base="https://api.z.ai/api/anthropic")
+            provider = reviewer.build_provider("claude-code", api_key="sk-ant-oat01-fake-abc", model="", api_base="https://api.z.ai/api/anthropic")
         with self.assertRaises(ValueError):
             self._run(provider)
 

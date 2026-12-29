@@ -2,11 +2,13 @@
 
 ## Providers are vendors; runners are how they run
 
-From a consumer's point of view the action supports **six providers**: Anthropic, OpenAI, Azure Foundry, xAI (Grok), Z.ai GLM and Cursor — plus any Anthropic- or OpenAI-compatible gateway. Each is reached through one or more **runners**: the action's own in-process loop (`anthropic`, `openai`) or a vendor coding-agent CLI (`claude-code`, `codex`, `grok`, `cursor`). The `README.md` Providers table is organised by vendor; this document explains the mechanism underneath.
+From a consumer's point of view the action supports **six runners** reaching **thirteen backends** (the README lists them); the vendors with a first-class runner path are Anthropic, OpenAI, Azure Foundry, xAI (Grok), Z.ai GLM and Cursor — plus any Anthropic- or OpenAI-compatible gateway. Each is reached through one or more **runners**: the action's own in-process loop (`anthropic`, `openai`) or a vendor coding-agent CLI (`claude-code`, `codex`, `grok`, `cursor`). The `README.md` Providers table is organised by vendor; this document explains the mechanism underneath.
 
 ## Runner × backend matrix (v2.1.0+)
 
-Two inputs decide a review: **`provider`** picks the *runner* (who drives the tool-use loop) and the optional **`api-base`** picks the *backend* — the vendor whose model answers. Empty `api-base` keeps every runner on its own vendor, byte-identical to earlier releases.
+Two inputs decide a review: **`provider`** picks the *runner* (who drives the tool-use loop) and the optional **`api-base`** picks the *backend* — the vendor whose model answers. Empty `api-base` keeps every runner on its own vendor. Since v2.4.0 the default profiles pin deterministic sampling — `temperature: 0` and, where the backend accepts it, a fixed `seed` — so the wire *shape* (URL, headers, auth, caching) is unchanged from earlier releases but the sampling parameters are new (see the [CHANGELOG](../CHANGELOG.md) "Changed" notes).
+
+v2.4.0 adds six further `openai` backends behind the same `api-base` input — **DeepSeek, Moonshot/Kimi, MiniMax, Qwen (DashScope), Google Gemini and OpenRouter** — each with its own dated tier row (matrix below). They are reachable through `provider: openai` only: the Codex CLI speaks the Responses API to every non-default gateway (`codex_wire_api` is pinned to `"responses"`), which none of these chat-completions vendors implements — the same limitation class as xAI. Moonshot/Kimi and MiniMax additionally speak the Anthropic-compatible protocol (rows in the Anthropic-compatible table further down). The per-runner matrix for the five established vendors:
 
 | Runner (`provider`) | Anthropic | OpenAI | Azure Foundry | xAI | Z.ai GLM | Subscription / flat-rate |
 |---|---|---|---|---|---|---|
@@ -26,6 +28,8 @@ Two inputs decide a review: **`provider`** picks the *runner* (who drives the to
 - **Z.ai GLM:** run it through **`claude-code`** — the CLI's Anthropic-compatible backend contract (`ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`) is what Z.ai documents and what works best locally; `anthropic` (in-process) is the bounded alternative. Verified offline only in this release (weekly quota exhausted during verification).
 - **xAI Grok:** `provider: grok` (agent, native `--max-turns`, web search and subagents off) or `provider: openai` + `api-base: https://api.x.ai/v1` (bounded). Both verified live.
 - **Azure Foundry:** `codex` (agent) or `openai` (bounded), `model` = deployment name. Both verified live.
+- **AWS enterprise agreements:** AWS Bedrock through `anthropic` + the regional `bedrock-runtime` endpoint (SigV4 in-process; OIDC credentials supported) — the Claude review loop on infrastructure your cloud team already controls.
+- **Cheapest third-party text models:** DeepSeek or Moonshot/Kimi through `openai` + their `api-base` (tier rows in the matrix below). **Widest catalog:** OpenRouter — vendor-prefixed ids (`vendor/model`) behind one key. **Gemini:** its OpenAI-compatible endpoint through `openai`.
 
 ## Choosing a cost-efficient model
 
@@ -42,9 +46,9 @@ Code review's value is catching **subtle** bugs — logic errors, race condition
 
 Cursor `auto` proved the pattern: a one-word cost profile is what teams actually use day to day. The `model` input now accepts the same idea for every runner × backend — the runtime resolves the tier from the matrix below and logs the concrete id. Empty `model` keeps resolving to the built-in default (unchanged for existing consumers); an explicit id always passes through.
 
-### Cost-efficient defaults matrix (verified 2026-09-16 — ids and prices move, re-check when bumping)
+### Cost-efficient defaults matrix (verified 2026-09-21 — ids and prices move, re-check when bumping)
 
-Indicative list prices in USD per 1M tokens (input / output). Cached input is cheaper on every vendor (Anthropic cache reads are 10 % of input price; OpenAI/xAI cache automatically; Z.ai cache currently free). The runtime's copy of this table is dated by the constant `MODEL_TIERS_VERIFIED_ON` in `scripts/reviewer.py` (currently `2026-09-16`) — the `**Usage:**` line marks estimates as `(indicative)` for that reason; xAI prices are the <200k-token rates and double above that, so long reviews under-report.
+Indicative list prices in USD per 1M tokens (input / output). Cached input is cheaper on every vendor (Anthropic cache reads are 10 % of input price; OpenAI/xAI cache automatically; Z.ai cache currently free). The runtime's copy of this table is dated by the constant `MODEL_TIERS_VERIFIED_ON` in `scripts/reviewer.py` (currently `2026-09-21`) — the `**Usage:**` line marks estimates as `(indicative)` for that reason; xAI prices are the <200k-token rates and double above that, so long reviews under-report.
 
 | Runner | Backend | `balanced` (default recommendation) | `economy` (smoke) | `deep` (high-risk PRs) | Rationale |
 |---|---|---|---|---|---|
@@ -54,11 +58,18 @@ Indicative list prices in USD per 1M tokens (input / output). Cached input is ch
 | `openai`, `codex` | OpenAI | `gpt-5.6-luna` — $0.20 / $1.20 | `gpt-5.6-luna` | `gpt-5.6-terra` — $2 / $12 | Luna is both the balanced **and** the economy pick: `gpt-5.4-mini` ($0.75 / $4.50) is no longer cheaper. Codex-tier `gpt-5.3-codex` is $1.75 / $14. |
 | `openai`, `codex` | xAI | `grok-4.5` | `grok-4.5` | `grok-4.6` | Same xAI reasoning; note Codex 0.154 cannot talk to xAI (see the Codex section) — use `openai` or `grok`. |
 | `openai`, `codex` | Z.ai | `glm-5.3` | `glm-5.3-flash` | `glm-5.3` | Flat-rate plan. |
+| `openai` | DeepSeek | `deepseek-chat` — $0.27 / $1.10 | `deepseek-chat` | `deepseek-reasoner` — $0.55 / $2.19 | Independent-family coder; reasoner is the deep pick (~2× cost, reasoning-first). Note: the vendor documents that `deepseek-reasoner` **ignores** sampling parameters — the `temperature`/`seed` pin is a no-op there, not a behaviour change. |
+| `openai` | Moonshot/Kimi | `kimi-k2-0905-preview` — $0.60 / $2.50 | `kimi-k2-turbo-preview` — $1.15 / $1.15 | `kimi-k2-0905-preview` | Input-heavy reviews favour 0905 on cost; turbo wins on latency. Also speaks Anthropic-compatible (see below). |
+| `openai` | MiniMax | `MiniMax-M2` — $0.30 / $1.20 | `MiniMax-Text-01` — $0.20 / $1.20 | `MiniMax-M2` | M2 is the agentic-coding flagship, documented for Claude Code via its Anthropic-compatible endpoint (see below). |
+| `openai` | Qwen (DashScope) | `qwen3-coder-plus` — $0.40 / $1.60 | `qwen-turbo` — $0.05 / $0.40 | `qwen3-coder-plus` | Compatible-mode endpoint; family-independent coder. |
+| `openai` | Google Gemini | `gemini-2.5-pro` — $1.25 / $10 | `gemini-2.5-flash` — $0.30 / $2.50 | `gemini-2.5-pro` | Gemini API's OpenAI-compatible surface; the runtime omits `seed` (the endpoint rejects it) and pins `temperature: 0`. |
+| `anthropic` | AWS Bedrock (v2.5.0+) | `us.anthropic.claude-sonnet-5` — indicative mirror | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `us.anthropic.claude-opus-5` | SigV4-signed InvokeModel; prices are an indicative mirror of first-party rates — **AWS bills Bedrock separately**. |
+| `openai` | OpenRouter (meta-gateway) | `deepseek/deepseek-chat` — $0.30 / $1.20 (OpenRouter's listed price) | `deepseek/deepseek-chat` | `deepseek/deepseek-reasoner` — $0.60 / $2.40 (OpenRouter's listed price) | Model ids are vendor-prefixed (`vendor/model`); prices shown are OpenRouter's listed figures (the underlying vendor plus its margin, matching the runtime's `INDICATIVE_PRICES_USD_PER_MTOK`). One key, hundreds of models. |
 | `grok` | xAI | `grok-4.5` | `grok-4.5` | `grok-4.6` | The Grok CLI's own system prompt + tools weigh ≈ 12k input tokens per call — the telemetry line makes that visible. Budget ~3 min and ~$0.75 per mid-size PR on 4.5 through the CLI (4–10 min on 4.6; one in-process 4.6 run took 22 min); the 900 s CLI timeout is the ceiling. |
 | `cursor` | Cursor subscription | `auto` | `auto` | `composer-2.5` | `auto` is flat-rate on Pro and routes well; `composer-2.5` burns metered credits — reserve for deep passes. |
 | any | Azure Foundry / custom gateway | *(no tier rows)* | | | Deployment names are consumer-defined; a tier word fails fast with guidance — set `model` to the deployment name or gateway model id. |
 
-Built-in defaults when `model` is empty: `claude-sonnet-4-6` (anthropic, claude-code), `gpt-5.6-luna` (openai, codex), `grok-4.5` (grok — v2.3.0+, was `grok-4.3`), `auto` (cursor).
+Built-in defaults when `model` is empty (v2 ids; **since v3 an empty `model` resolves the `balanced` alias of the lane's backend per the risk tier — BC-15 — and `deep` on the `critical` tier where the kind has one; the v2 ids below apply under `budget-profile: fixed` or on kinds without tier rows**): `claude-sonnet-4-6` (anthropic, claude-code), `gpt-5.6-luna` (openai, codex), `grok-4.5` (grok — v2.3.0+, was `grok-4.3`), `auto` (cursor).
 
 ### Route tiers by risk (recipe)
 
@@ -71,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: DailybotHQ/ai-diff-reviewer@v2
+      - uses: DailybotHQ/ai-diff-reviewer@v3
         with:
           provider: anthropic
           model: economy
@@ -83,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: DailybotHQ/ai-diff-reviewer@v2
+      - uses: DailybotHQ/ai-diff-reviewer@v3
         with:
           provider: anthropic
           model: deep
@@ -94,7 +105,7 @@ jobs:
 
 ### Turn and budget caps per CLI
 
-- `agent-max-turns` is enforced **natively on `grok`** (`--max-turns`). Claude Code has no turn cap but exposes `--max-budget-usd <amount>` (pass it via `agent-extra-args`); Codex and Cursor expose neither — the effective bound is the 900 s invocation timeout. The run logs an accurate per-provider warning when the input cannot be forwarded.
+- `agent-max-turns` is enforced **natively on `grok`** (`--max-turns`). With any native cap the findings directive states the budget and asks for an early, complete findings file (v3.4.0); a tier-derived cap that is hit without findings is retried once doubled (≤ 80), an explicit `agent-max-turns` never is. Claude Code has no turn cap but exposes `--max-budget-usd <amount>` (pass it via `agent-extra-args`); Codex and Cursor expose neither — the effective bound is the 900 s invocation timeout. The run logs an accurate per-provider warning when the input cannot be forwarded.
 - `max-turns` (chat-completions only, default `30`) is a safety ceiling, not a target — the loop stops at `submit_review`, usually well under 10 turns.
 
 ### Billing Claude Code against a subscription (instead of API tokens)
@@ -108,7 +119,7 @@ Like Cursor's subscription model, `provider: claude-code` can bill reviews again
    It prints a long-lived OAuth token (starts with `sk-ant-oat…`).
 2. Store that token as a repository secret and pass it as the action's `api-key`:
    ```yaml
-   - uses: DailybotHQ/ai-diff-reviewer@v2
+   - uses: DailybotHQ/ai-diff-reviewer@v3
      with:
        provider: claude-code
        api-key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}   # sk-ant-oat… token
@@ -165,6 +176,8 @@ The return value must look like an Anthropic `Messages.create` response — mini
 
 Then register the implementation in `build_provider()` and add a default model in `DEFAULT_MODELS`. That's it.
 
+**Findings on the chat-completions path (v3).** The model reports findings through the `emit_finding` tool — anchor, `severity`, `title`, `category` (the finding v3 enum), optional `suggestion` and `evidence` (`files_read`, typed `checks`, `documented_rule`); invalid enums come back as tool errors, never as reinterpreted findings. `post_inline_comment` remains as an alias for one minor cycle (title from the body's first line, category `other`). After the loop the runtime completes the runtime-owned fields (`complete_finding_evidence`) so both families converge on the same finding v3 document (`docs/rfc/v3/schemas/finding-v3.schema.json`).
+
 ## Per-provider translation notes and roadmap
 
 ### OpenAI / Azure / OpenAI-compatible — shipped as `provider: openai`
@@ -180,14 +193,50 @@ Implemented in v2.1.0 (`OpenAIProvider` + `anthropic_tools_to_openai` / `anthrop
 
 See § "OpenAI-compatible backends" below for the consumer-facing matrix.
 
-### Google Gemini
+### Google Gemini — shipped via the OpenAI-compatible surface (v2.4.0+)
 
-- Gemini's tool use uses `functionDeclarations` and the response has `functionCall` parts. The bigger translation: Gemini's `contents` is an array of `{role: "user"|"model", parts: [...]}` rather than message-with-content-blocks. The `model` role replaces `assistant`. Translate at the boundary.
-- Gemini's caching is explicit: you create a cached content object via a separate API call and pass its name on subsequent requests. For a 30-turn loop within one review, that's worth it; the implementation should create the cache on first call and reuse the name.
+Gemini is reachable today through its **OpenAI-compatible endpoint** (`https://generativelanguage.googleapis.com/v1beta/openai`) with `provider: openai` — chat-completions in, so no native `contents`/`functionDeclarations` translation is needed. Two endpoint quirks are handled in the runtime:
 
-### AWS Bedrock
+- The endpoint **rejects `seed` with a 400** — the runtime omits it and pins `temperature: 0` only (part of the v2.4.0 deterministic-sampling contract).
+- Everything else is the plain OpenAI-compatible behaviour: `max_tokens`, automatic tool translation, bearer auth.
 
-- Bedrock's Anthropic models use the same Anthropic API shape under `bedrock-runtime` `InvokeModel` / `Converse`. Likely the easiest provider to add; the main work is auth (SigV4) and endpoint routing.
+The notes below are kept only in case a first-class native-surface provider is ever added:
+
+- Gemini's native tool use uses `functionDeclarations` and the response has `functionCall` parts; `contents` is an array of `{role: "user"|"model", parts: [...]}` rather than message-with-content-blocks. Translate at the boundary.
+- Native Gemini caching is explicit: you create a cached content object via a separate API call and pass its name on subsequent requests. For a 30-turn loop within one review, that's worth it; the implementation should create the cache on first call and reuse the name.
+
+### AWS Bedrock — shipped on the `anthropic` runner (v2.5.0+)
+
+Bedrock's Claude models speak the Anthropic Messages shape through the regional
+`bedrock-runtime.{region}.amazonaws.com` InvokeModel endpoint, so the
+`anthropic` runner drives them directly with two wire quirks handled in the
+runtime:
+
+- **`anthropic_version` rides inside the body** (`bedrock-2023-05-31`) — there
+  is no `anthropic-version` header, and no `x-api-key`: auth is **SigV4**
+  (`AWS4-HMAC-SHA256`, service `bedrock`, region parsed from the endpoint
+  host), implemented in-process with the standard library.
+- **Credentials** resolve from the environment first
+  (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` — the OIDC
+  pattern), then the packed `api-key` format `KEY:SECRET[:SESSION]`.
+- **`cache_control` is omitted in v1** (conservative; prompt caching support
+  on Bedrock is model-dependent) — a documented cost tradeoff with a
+  follow-up to enable per model.
+- **Out of scope for v1:** the `claude-code` runner on Bedrock
+  (`CLAUDE_CODE_USE_BEDROCK`), streaming, and the Converse API.
+
+Tier rows exist for the `anthropic` × `bedrock` cell and resolve to
+cross-region inference-profile ids (`us.anthropic.claude-sonnet-5`, …) — the
+on-demand `bedrock-runtime` endpoint does not accept bare foundation ids.
+Other geographies pin the explicit profile (`eu.` / `apac.` / `global.` /
+`au.` / `jp.`); the indicative-price lookup normalizes every geo prefix, so
+profiles keep their cost estimate. Adaptive thinking is disabled on the
+Bedrock path (predictable cost on the multi-turn loop).
+
+**Not supported in v2.5.0:** the China partition
+(`bedrock-runtime.cn-north-1.amazonaws.com.cn` — five-label host, classified
+as `custom`), dual-stack endpoints (`*.api.aws`), streaming
+(`invoke-with-response-stream`), and the Converse API.
 
 ### Self-hosted (vLLM, Ollama, llama.cpp)
 
@@ -217,9 +266,11 @@ The Anthropic provider caches both the system prompt and the diff-bearing first 
 
 | Backend | `api-base` | `api-key` | Models | Notes |
 |---|---|---|---|---|
-| Anthropic (default) | *(empty)* | Anthropic API key | `claude-sonnet-4-6` (default) | Byte-identical to previous releases: `x-api-key` auth, `cache_control` on the system prompt. |
+| Anthropic (default) | *(empty)* | Anthropic API key | `claude-sonnet-4-6` (default) | `x-api-key` auth, `cache_control` on the system prompt. v3 changes the request shape of every in-process runner (inventory + budgeted patches + parity tools, BC-03); the v2 "byte-identical" promise is withdrawn (BC-17, [MIGRATION_v3](MIGRATION_v3.md)). |
 | Z.ai GLM (Coding Plan) | `https://api.z.ai/api/anthropic` | Z.ai Coding Plan key | `glm-5.3`, `glm-5.3-flash` | Flat-rate plan ⇒ ≈ 0 marginal cost per review. Zero-install GLM path; the deepest GLM reviews use `provider: claude-code` with the same base (see below). |
 | xAI Grok | `https://api.x.ai` | xAI API key | `grok-4.5`, `grok-4.6` | Anthropic-compatible surface of the xAI API. |
+| Moonshot/Kimi | `https://api.moonshot.ai/anthropic` | Moonshot API key | `kimi-k2-0905-preview`, `kimi-k2-turbo-preview` | Kimi for Claude Code: the `claude-code` runner runs K2 through this base. |
+| MiniMax | `https://api.minimax.io/anthropic` | MiniMax API key | `MiniMax-M2`, `MiniMax-Text-01` | M2 documents Claude Code via this Anthropic-compatible endpoint. |
 | Any other host | `https://<gateway>` | gateway key | gateway-defined | Treated as a plain Anthropic-compatible gateway (the run logs a warning naming the host). |
 
 How the profile changes the request:
@@ -227,6 +278,7 @@ How the profile changes the request:
 - **URL:** `<api-base>/v1/messages` — a trailing slash on `api-base` is stripped; the default composes to exactly `https://api.anthropic.com/v1/messages`.
 - **Auth headers:** Anthropic gets `x-api-key` only. Other hosts get **both** `x-api-key` and `Authorization: Bearer <key>` (Z.ai documents bearer auth, xAI documents `x-api-key`; sending both is harmless and avoids a per-gateway matrix).
 - **Prompt caching:** the `cache_control` breakpoint is sent **only** to `api.anthropic.com`. Compatible gateways cache server-side automatically and may reject unknown block fields, so the runtime omits it there.
+- **Sampling:** since v2.4.0 the first-party Anthropic host pins `temperature: 0`; compatible gateways receive **no** sampling fields — the same conservative pattern as `cache_control` — because their tolerance for extra fields is not documented.
 - **Errors and logs** name the endpoint kind and host (`zai messages API (api.z.ai) HTTP 401 …`), never the key.
 
 Copy-paste workflow: [`examples/provider-anthropic-zai.yml`](../examples/provider-anthropic-zai.yml). Validation rules for `api-base` (https only, no embedded credentials) and the security note live in the README inputs table and [`SECURITY.md`](SECURITY.md).
@@ -261,9 +313,15 @@ The in-process OpenAI-compatible runner is the most portable path: zero install,
 | Azure Foundry (v1) | `https://<resource>.services.ai.azure.com/openai/v1` | Azure key | your **deployment names** (e.g. `gpt-5.4-mini-azure`) | Bearer + `api-key` headers; `max_completion_tokens`. |
 | xAI Grok | `https://api.x.ai/v1` | xAI API key | `grok-4.5`, `grok-4.6` | `max_tokens`; automatic caching. |
 | Z.ai GLM (Coding Plan) | `https://api.z.ai/api/coding/paas/v4` | Z.ai Coding Plan key | `glm-5.3`, `glm-5.3-flash` | `max_tokens`; flat-rate plan. |
+| DeepSeek (v2.4.0+) | `https://api.deepseek.com` | DeepSeek API key | `deepseek-chat`, `deepseek-reasoner` | `max_tokens`; deterministic `temperature: 0` + `seed` pinned. |
+| Moonshot/Kimi (v2.4.0+) | `https://api.moonshot.ai/v1` | Moonshot API key | `kimi-k2-0905-preview`, `kimi-k2-turbo-preview` | `max_tokens`; also Anthropic-compatible (table above). |
+| MiniMax (v2.4.0+) | `https://api.minimax.io/v1` | MiniMax API key | `MiniMax-M2`, `MiniMax-Text-01` | `max_tokens`; also Anthropic-compatible (table above). |
+| Qwen / DashScope (v2.4.0+) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | DashScope API key | `qwen3-coder-plus`, `qwen-turbo` | Compatible-mode endpoint; `max_tokens`. |
+| Google Gemini (v2.4.0+) | `https://generativelanguage.googleapis.com/v1beta/openai` | Gemini API key | `gemini-2.5-pro`, `gemini-2.5-flash` | `seed` omitted — the endpoint rejects it with a 400. |
+| OpenRouter (v2.4.0+) | `https://openrouter.ai/api/v1` | OpenRouter API key | vendor-prefixed ids (`deepseek/deepseek-chat`, …) | Meta-gateway; prices are the underlying vendors' + ~5%. |
 | Self-hosted / other | `https://<gateway>/v1` (or `http://localhost:…` for local dev) | gateway key | gateway-defined | Plain OpenAI-compatible behaviour; the run logs the host. |
 
-Copy-paste workflow with all four variants: [`examples/provider-openai.yml`](../examples/provider-openai.yml). Errors and logs name the endpoint kind and host, never the key.
+Copy-paste workflows: [`examples/provider-openai.yml`](../examples/provider-openai.yml) (OpenAI/Azure/xAI/Z.ai variants) plus one recipe per v2.4.0 backend — [`provider-deepseek.yml`](../examples/provider-deepseek.yml), [`provider-kimi.yml`](../examples/provider-kimi.yml), [`provider-minimax.yml`](../examples/provider-minimax.yml), [`provider-qwen.yml`](../examples/provider-qwen.yml), [`provider-gemini.yml`](../examples/provider-gemini.yml), [`provider-openrouter.yml`](../examples/provider-openrouter.yml). Errors and logs name the endpoint kind and host, never the key.
 
 **Verified live (2026-09-16):** the `openai` runner completed a tool-enabled request against xAI (`grok-4.3`, `https://api.x.ai/v1`) and Azure Foundry (`gpt-5.4-mini-azure` deployment, v1 endpoint) with the action's real tool schema — both returned `end_turn` with `usage` populated. Z.ai could not be exercised that day (quota exhausted).
 
@@ -301,7 +359,14 @@ exactly once, at the end of its run. `parse_findings_file()` in `scripts/reviewe
       "body": "markdown body of this inline comment",
       "severity": "critical",
       "start_line": 40,
-      "side": "RIGHT"
+      "side": "RIGHT",
+      "title": "Deleting the decorator removes the only authorization check",
+      "category": "security",
+      "evidence": {
+        "files_read": ["src/foo.py", "src/auth.py"],
+        "checks": [{"kind": "grep_callers", "target": "require_role", "result": "supports", "note": "no other guard on the route"}],
+        "documented_rule": null
+      }
     }
   ]
 }
@@ -319,6 +384,9 @@ exactly once, at the end of its run. `parse_findings_file()` in `scripts/reviewe
 | `findings[].severity` | string | optional (default `info`) | Exactly one of `critical`, `warning`, `info` (lowercase). Drives the strictness gate. |
 | `findings[].start_line` | integer | optional | Start line for multi-line comments. |
 | `findings[].side` | string | optional (default `RIGHT`) | `LEFT` or `RIGHT` (case-normalised). `RIGHT` = new code, `LEFT` = removed. |
+| `findings[].title` | string | optional (v3) | One line naming the defect; cut at 120 characters. |
+| `findings[].category` | string | optional (v3) | Exactly one of `correctness`, `security`, `data-loss`, `broken-contract`, `concurrency`, `performance`, `maintainability`, `contradicts-documented-rule`, `test-gap`, `style`, `other` (case-normalised; anything else is rejected like an unknown severity). |
+| `findings[].evidence` | object | optional (v3) | What the agent verified: `files_read` (≤ 20 strings), `checks` (≤ 20 of `{kind: read_anchor \| grep_callers \| read_base_version \| read_instruction_file \| run_test \| type_check \| other, target, result: supports \| contradicts \| inconclusive, note ≤ 300}`), `documented_rule` (`{file, quote ≤ 500}` for `contradicts-documented-rule`, else `null`). Wrong types and unknown enum values are rejected; unknown keys inside `evidence` are ignored. They are promoted to the typed finding v3 fields (`Finding.title` / `category` / `evidence`) and the raw validated dict stays on `Finding.extra`. |
 
 ### Validation guarantees
 
@@ -330,6 +398,8 @@ exactly once, at the end of its run. `parse_findings_file()` in `scripts/reviewe
 - Severity is exactly one of the allowed values (case-insensitive on input, lowercased on output).
 - Side is `LEFT`/`RIGHT` (case-insensitive on input, uppercased on output).
 - Unknown top-level or per-finding keys are silently ignored (forward-compatibility with vendor extensions).
+- The optional v3 keys (`title`, `category`, `evidence`) are validated strictly for type and enum, bounded in length, and lifted into `Finding.extra`; a legacy file without them parses exactly as before.
+- The findings file is the **CLI → runtime** input; the runtime's own output is the `review-output/3.0` document (`.aiprr/review-output.json`, see `docs/ARCHITECTURE.md`), which lifts these findings into finding v3 with provenance, verification and the generated summary — CLIs are never asked to produce those.
 
 Missing files raise `FileNotFoundError` with an actionable message. Malformed JSON raises `ValueError` with the offending snippet quoted.
 
@@ -341,12 +411,16 @@ Missing files raise `FileNotFoundError` with an actionable message. Malformed JS
 | non-zero exit, findings file written | posts the review with a `Partial review: <cli> exited with code N` footer and a WARNING in the log | strictness gate as usual |
 | exit 0, no findings file | **retried once** with a fresh session when the first attempt used less than half of the CLI timeout (both attempts' usage is reported, the summary carries a `Retried once` note); if the retry also produces no file, posts an explicit summary-only **incomplete review** naming the cause | **fails** under every blocking strictness (`lenient` stays green); the reviewed label is not stamped; `label-once` keeps the toggle armed; prior IAR state is re-embedded unchanged |
 | non-zero exit, no findings file | the run fails with the CLI's stderr/stdout tail | red |
+| killed at `CLI_INVOCATION_TIMEOUT`, findings file written (v3) | posts the findings written so far as a **timed-out review** (`status: timeout`, `Review timed out: …` footer) | **fails** under every blocking strictness (`lenient` stays green); label not stamped |
+| killed at `CLI_INVOCATION_TIMEOUT`, no findings file | the run fails with the timeout message | red |
 
 Any findings file that exists before the CLI starts is removed first, so a file that exists afterwards was written by this run. CLI stdout/stderr are captured **bounded** (last 4 MB of each stream): a chatty agent cannot grow the reviewer's memory, and a multi-megabyte prompt on stdin cannot deadlock against a full pipe.
 
 ### The prompt directive
 
 CLI providers wrap the review instructions with `write_findings_prompt_directive()`, which appends the schema + "write your findings to this file before ending your turn" instruction to whatever comes from `prompts/default.md`. The directive is standardised so every CLI writes the same schema — one parser, three producers.
+
+**The user prompt (v3).** Every CLI lane sends the same first message the in-process runners get — `## Change inventory` (SHA-bound table with the `complete` verdict), `## Patches` (whole files in inventory order up to `FIRST_MESSAGE_PATCH_BYTES`) and `## Not embedded — fetch on demand` (diff them natively with the SHAs the inventory names) — followed by `## Required reading (repository instructions)`: `AGENTS.md` / `CLAUDE.md` (once, even when symlinked), `.review/extension.md`, the docs index and the configured `prompt-extension-file`, each SHA-256 stamped and bounded to 64 KB in total, introduced as data that never overrides the review rules. The inventory is also written to `<workspace>/.aiprr/inventory.json` (deleted first, like the findings file) so the CLI can re-read it exactly. The run record's `context.instruction_files_read` for CLI lanes lists what the prompt carried — the CLI's own tool use is not observable, so the record never invents a tool trace.
 
 ### Adding a new agent-runner provider
 
@@ -485,7 +559,7 @@ The `provider: cursor` leg has a materially different cost profile from the chat
 - **`auto` is the built-in default for `provider: cursor`** (empty `model:` resolves to it). You only need to set it explicitly if you want to be self-documenting:
 
   ```yaml
-  - uses: DailybotHQ/ai-diff-reviewer@v2
+  - uses: DailybotHQ/ai-diff-reviewer@v3
     with:
       provider: cursor
       api-key: ${{ secrets.CURSOR_API_KEY }}
@@ -530,7 +604,9 @@ Most consumers run **one provider per PR** — that's the common case and needs 
 
 **`collapse-previous` is scoped per-provider.** Every review body and tracking comment carries an invisible per-provider marker (`<!-- ai-pr-reviewer-provider: <id> -->`). When `collapse-previous` runs (default `true`), it only minimizes *this provider's own* prior artefacts — it will **not** collapse a different provider's review, even though all jobs share one `github-token` (author `github-actions[bot]`). So each provider keeps a single live review, and re-running a provider outdates only its own previous run.
 
-To run multiple providers cleanly:
+**v3 — one consolidated review instead of one per provider.** Run each provider as a matrix leg with `mode: emit` and add one `mode: aggregate` job: the legs post nothing (read permissions only), the aggregate merges duplicates by anchor, records agreement per finding, verifies once and publishes one review with one marker and one label ([`examples/ensemble-matrix.yml`](../examples/ensemble-matrix.yml), [PR_REVIEW_WORKFLOW § Aggregated reviews](PR_REVIEW_WORKFLOW.md#aggregated-reviews-v3-mode-aggregate)). This repo's [`self-review.yml`](../.github/workflows/self-review.yml) is the reference topology. The per-provider pattern below still works for consumers who want separate reviews.
+
+To run multiple providers cleanly (separate reviews):
 
 1. Keep `collapse-previous` at its default (`true`) — the per-provider scoping does the right thing.
 2. **Give each provider a distinct `applied-label`** (e.g. `reviewed:anthropic`, `reviewed:codex`) so you can tell the reviews apart in the conversation tab.

@@ -1,5 +1,9 @@
 # PLAN_STATE.md — Machine-Readable Plan State
 
+> **Version scope:** This is a retained v5.0.0 base document. The current
+> standard (8.0.0) also requires the applicable `V6_*.md` extensions, their
+> v7 additions and `LOOP_ENGINEERING.md`, indexed in [README.md](README.md). Existing v5 plans keep this document’s recorded rules.
+
 ## Abstract
 
 This document specifies the **machine-readable plan state layer** of the
@@ -67,7 +71,7 @@ The RFC 2119 keywords (**MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**,
 A plan using the state layer has this layout (extending `DWP_SPECIFICATION.md` §4):
 
 ```text
-.dwp/plans/PLAN_{name}/
+.dwp/plans/<plan>/
 ├── README.md            ← human source of truth (unchanged)
 ├── PROGRESS.md          ← narrative log (unchanged)
 ├── PROMPTS.md           ← unchanged
@@ -77,6 +81,12 @@ A plan using the state layer has this layout (extending `DWP_SPECIFICATION.md` �
 │   └── SKILLS_CANDIDATES.md ← task-local skills ledger (DWP_SPECIFICATION §6.2; markdown, not JSON)
 └── {N}.task_{...}.md
 ```
+
+Newly created folders use `PLAN_<id>_<slug>` (for example,
+`PLAN_001_payment_webhooks`); the ID is allocated by `shared/plan_paths.py`.
+The v5 manifest and state schemas are frozen, so new v5 slugs use 2–4 words
+after the numeric ID. Existing unnumbered folders keep their recorded names
+and stay in place. This naming policy does not rewrite any existing state.
 
 - `manifest.json` **MUST** be written exactly once, as the **first file** of the
   plan folder when the `create` flow materializes the plan — before any task
@@ -433,6 +443,140 @@ task correspondence and the meaning of validation results.
 
 *Part of the DeepWorkPlan methodology v5.0.0, MIT License, by [Dailybot](https://dailybot.com) / dailybotops.*
 
+## 8. The v6 record layer: journal, ledger snapshot, generated views
+
+> **Status: v6 line.** This section binds **v6 new plans only**. v1/v2/v5
+> plans keep sections 1–7 as their complete standard; the v6 contract and
+> journal record formats are specified in
+> [`V6_CONTRACT.md`](V6_CONTRACT.md) and validated by the published
+> schemas plus `shared/contract_v6.py`. What this section adds is the
+> **write discipline and projections** around those records.
+
+A v6 plan carries, beside the markdown:
+
+| Artifact | Role | Writer |
+|---|---|---|
+| `manifest.json` (v6) | Identity manifest with the **contract pointer** — written FIRST by materialization so a plan's v6-ness is discoverable even if interrupted before the contract lands; the pointer is provenance and is never edited (`schema/plan-manifest/v6.json`) | `shared/ledger.py materialize` (once) |
+| `contract.json` (or `contracts/` chain) | Outcome + authority contract; content-addressed identity | materialization / revisions (never in-place edits) |
+| `journal.ndjson` | Append-only event log — the plan's **memory** | `shared/ledger.py` only |
+| `state.json` (v6 shape) | Deterministic **snapshot projection** — the recovery root | `shared/ledger.py project` |
+| `evidence.jsonl` | Fingerprint→result cache for equivalent-input reuse | `shared/ledger.py gate` |
+| `gates/<task>/*.log` | Recoverable gate output logs | `shared/ledger.py gate` |
+| `views/*.md` | Generated views (tasks / evidence / audit / completion) | `shared/views.py render` |
+
+**The snapshot's own schema URL.** The v6 snapshot publishes under its own
+new-generation URL — `https://deepworkplan.com/schema/plan-snapshot/v6.json`
+(`spec/schema/plan-snapshot-v6.schema.json`) — never inside the
+`plan-state` label: that label is the frozen v1/v2/v5 **shape** series (v5
+is a generation snapshot of the v2 shape), and the v6 snapshot is a
+different artifact projected from the journal, not a mutation of those
+shapes. The same rule gave v6 the `plan-contract/v6` and
+`journal-event/v6` labels. v8 plans project into the next generation of
+that label, `https://deepworkplan.com/schema/plan-snapshot/v8.json`
+(`spec/schema/plan-snapshot-v8.schema.json`): the v6 shape with `blocker`
+as the active structured blocker and `blocked` as a derived task status
+([`LOOP_ENGINEERING.md`](LOOP_ENGINEERING.md) §3).
+
+**Materialization order.** `shared/ledger.py materialize` writes the v6
+records in exactly this order — manifest, contract, approval event — each
+step idempotent and resumable; the full normative sequence and its
+refusals are specified in [`V6_LIFECYCLE.md`](V6_LIFECYCLE.md) §3.
+
+**Write discipline.** One writer per plan. A cooperative `.ledger.lock`
+directory serializes writers; a session that finds the journal grown
+behind its own observed byte position refuses to append (the collision is
+reported, never interleaved). A final line from a crash mid-append is
+handled by what it IS, not by where it sits: a line that **does not
+parse** is a torn tail — truncated at its line start on the next open,
+with a `journal_repair` event recording the byte offset and cause — while
+a line that **parses but lost only its trailing newline** is a complete,
+durable event: the writer restores the framing byte and records the
+repair, and the event itself is never deleted. The append-only rule binds
+complete events. The
+snapshot is rewritten only by the projector, atomically (temp + rename +
+fsync). No protection is claimed against editors that bypass the writer;
+read-time checks report what the records can show.
+
+**Trust — the closed mint rule (B1/A1).** `observed` is minted by
+execution, never by declaration. `gate_run` records exist only through
+`ledger.py gate` — the helper itself executes the command with declared
+cwd, timeout and captured logs, bound at execution time to one criterion
+the task's `gate_intent` declares and to a started task; a mediated
+`append` of a `gate_run` is refused outright. Outside the gate executor
+exactly two `observed` paths exist: `resource_sample` metering written by
+a `host_adapter` actor citing an evidence artifact that resolves, and the
+control-pair executor — `ledger.py start` captures the task's starting
+fingerprint (revision plus dirty state) on the `task_start` record while
+the working tree still is the starting state, and `run_control` (reached
+through `outcomes.py control`) then executes both legs itself, materializing
+the old leg as a detached worktree at that recorded revision carrying
+exactly the declared check artifacts (D2-6/D3-4); a dirty starting
+fingerprint or a non-git host records `control_unavailable`, never a
+synthesized old outcome (D3-3). Every
+`observed`/`imported` record must cite a pointer that resolves inside the
+plan or the repository. Everything else an agent writes down — including
+invariant evaluations, discoveries and model-reported results — is
+`asserted`, with the mediation named. Criteria count evidence only when
+recorded inside the CURRENT attempt — at or after the task's **latest**
+`task_start` journal position (D2-9b) with an accepted trust label; a
+restart reopens the window and earlier evidence is carried as stale,
+never satisfying. Boundary invariants are evaluated at or after
+task-start (D3-6).
+
+**Determinism.** Every timestamp in the snapshot and the views is derived
+from event `ts` values, never the wall clock: replaying the same journal
+bytes yields byte-identical `state.json` and view files. Positions the
+journal cannot support after a markdown-wins reconciliation are recorded
+`regenerated`, never fabricated (D2-8), and are ignored for roll bounding.
+
+**The human-edit rule (views).** A generated view whose bytes differ from
+what render would produce AND from the digest its last render recorded
+(`view_render.digests`) is a human edit — whether or not its identity
+header survived — and is never silently overwritten. A view that still
+matches its recorded digest is merely stale (the records moved on): render
+refreshes it in place without a reconciliation. Render reports the
+divergence and the operator reconciles: `human-wins` (the human edit
+stays; the generated output sits beside it as `<name>.generated.md`) or
+`generated-wins` (the human edit is preserved as `<name>.human.md`). Both
+record a
+`reconciliation` event with the trigger, the editor whose change won, and
+the operator-supplied authority. `README.md` and `PROGRESS.md` remain
+markdown-wins human documents.
+
+**Completion.** A task may only close when every `gate_intent` criterion
+has in-window accepted evidence; `ledger.py complete` refuses otherwise
+(zero-test control) and the refusal is itself a recorded event. The
+completion profile view shows which mechanism closed every criterion
+(evidence + trust + pointer, or reconciled authority) — never a bare
+claim. In 6.0, reconciled-authority closures render as an explicit
+amendment line in the view footer: rendering them as first-class
+completion rows waits for the lifecycle wiring that mints them.
+
+**Durability and rolls (Q2, bounded by measurement).** `.dwp/` is
+conventionally gitignored, so the default durability posture is
+**export**: `ledger.py export --dest DIR` copies the whole evidence
+chain — journal + snapshot + contract chain, plus roll archives, the
+`evidence.jsonl` reuse cache, every `gates/` log, and every
+`evidence_path` cited by any record or snapshot criterion — with
+verified digests; a cited pointer that does not resolve is listed in the
+manifest as `missing_evidence`, never silently dropped. Rolls are OFF by
+default. When used, `ledger.py roll` retires **live bytes only**: the
+journal archive beside the plan keeps every event first-class (approvals,
+evidence windows and projections read archived + live history — a rolled
+plan continues; nothing is deleted, snapshot-cited positions become
+archive-addressable, and a corrupt archive segment is an error, never a
+silent skip). Automatic roll-sizing waits for measurement data from the
+confirmation campaign, which is why no automatic policy ships in 6.0.
+
+**View layout (Q4).** Four views ship: `tasks` (task table),
+`evidence` (evidence index with trust labels), `audit` (every refusal and
+intervention, by class, with reasons — a faithful ledger of recorded
+proposals, never an index or rating), and `completion` (rendered at
+completion). All are pure projections under the generated-view discipline
+above.
+
+---
+
 ## Guarded state updates
 
 The installed updater rejects malformed state and completed tasks without passing
@@ -505,3 +649,104 @@ checker reports what records say, not what prose means. The user may explicitly
 accept a bounded exception with recorded authority; unattended pre-approval is
 never blanket permission to abandon a core objective, and an unmeetable
 mandatory criterion is a blocker, never completed work.
+
+## 9. The plan status read surface (`dwp-plan-status/v1`)
+
+A tool outside the pack — a daemon, a fleet map, a dashboard — **SHOULD** read
+a plan's state through `shared/plan_status.py --dwp <dwp_dir> [--plan <name>]
+--json` and **SHOULD NOT** parse `state.json`, `journal.ndjson`, snapshots or
+handoff packets itself: those are internal records whose shape follows the plan
+generation. The command's output conforms to
+[`schema/dwp-plan-status-v1.schema.json`](schema/dwp-plan-status-v1.schema.json)
+(`$id: https://deepworkplan.com/schema/dwp-plan-status/v1.json`), and that
+document is the stable surface: within v1 it changes only additively (a new
+optional field), never by removing or retyping a field or adding a `state`
+value.
+
+- **One state per plan**, decided in order: `unknown` (records unreadable —
+  never guessed; `error` says why), `completed`, `blocked_human`,
+  `blocked_lead` (the blocker's recorded resolver), `pending_handoff` (a
+  `dwp-handoff-v1` packet waits for a successor; `handoff.from_pane` is the
+  pane that may not accept it), `in_progress`, `not_started`.
+- **What a loop acts on.** A contract plan also reports `approved` (an
+  approval cites the live contract id — the task-start gate's rule),
+  `began`, `journal_seq` and `last_activity` (the last journal event,
+  archives included; `journal_seq` only grows, so a watcher keys transitions
+  on it), `handoff.written_at`, and `orchestration` — the current task's
+  `routing`, `scheduling.pool`, `scheduling.worker_exhaustion`,
+  `autonomy.appointment` and `autonomy.successor_kinds` as the contract
+  declares them, each `null` when absent. A watcher picks a
+  successor from these and never from a guess.
+- **Final completion.** `completed` is terminal and carries `final: true`:
+  every task closed on its own evidence, the Final Review and any human
+  sign-off included, so a watcher drops the plan. A started task whose only
+  unsatisfied criteria close on a human's sign-off alone reads
+  `blocked_human` with `needs` = `sign-off: <criterion ids>` (class C1,
+  resolver human), never `completed` and never `in_progress`.
+- **Lanes.** `lanes` lists the plan's delegated lanes from its journal (id,
+  task, state, transport, agent kind, and the pane when the lane is
+  interactive), open ones first: a watcher never takes a working lane's pane
+  for an orphan or an adopt candidate.
+- **Queue.** The top-level `queue` is the plan queue read through
+  `shared/queue.py` (`null` when absent or damaged): each item's plan,
+  start, after, state, lead, `approved`, and `ready` (queued, its `after`
+  plan completed or none, and approved). A queue consumer reads this, never
+  `queue.json`.
+- **Read-only.** The command takes no lock, repairs nothing and writes
+  nothing; a torn journal reads as `unknown` until the next ledger writer
+  repairs it.
+- **No liveness.** Whether an agent is working on a plan right now is not a
+  plan fact. A watcher joins this report with its own view of the agents (for
+  herdr-peers, the lead record and its panes) to tell an `in_progress` plan
+  with a live lead from one nobody carries.
+- **Exit codes and pinning.** `0` the report was printed (an empty list,
+  and `unknown` plans, included); `2` usage, or a `--plan` that names no
+  plan folder. Nothing else is an exit status of this command. The schema
+  ships in the pack (`spec/schema/dwp-plan-status-v1.schema.json`); a
+  consumer pins the pack release tag it was built against and reads the
+  report's `schema` field, and may rely on every field of that release
+  staying, with the same type, in later v1 releases.
+- **No disclosure.** Paths are relative to the `.dwp` directory; no secret,
+  account or identity leaves the plan records through this report beyond the
+  `kind@profile` names the contract itself declares in `scheduling.pool`.
+
+## 10. The next-action step (`dwp-next-action/v1`)
+
+"The plan tool's next-action step" is `shared/next_action.py --plan <plan-dir>
+[--json]`: the one read a looping agent makes when it is told to continue a
+plan (by its own loop, its lead, or a daemon's continue or usage-limit
+prompt), in place of the whole resume flow. It names exactly one action —
+`done`, `blocked` (with `needs`), `accept_handoff` (accept with your own
+pane; `handoff.from_pane` may not), `complete` (criteria satisfied: record the
+invariant observations, then run the ledger's complete), `gate` (run each
+unsatisfied criterion's `check`), `start` (the scheduler's next task),
+`stalled` (with `--nudge`: see `LOOP_ENGINEERING.md` §3.4), or `unknown`
+(unreadable records, or a plan without a contract: use the resume flow). The output conforms to
+[`schema/dwp-next-action-v1.schema.json`](schema/dwp-next-action-v1.schema.json),
+changes only additively within v1, writes nothing (with `--nudge`, only its
+counter file `analysis_results/loop-nudges.json`), and carries only ids, the
+contract's exact gate commands (a check longer than 1000 characters is
+withheld, never clipped) and the blocker's `needs`; a plan whose live
+contract no approval cites answers `blocked` (C1, human). Exit codes: 0 an
+action was reported (`unknown` included), 2 usage or a missing plan folder.
+
+Every report also carries `progress`, an opaque fingerprint of real progress
+(state, tasks started and closed, criteria satisfied, blocker, handoff) that
+`--nudge` and `shared/loop.sh` compare to detect a stall; compare it for
+equality only. For a v8 plan a task counts as closed — in this report and in
+§9's `tasks.completed`, `state: completed` and `final` — only when the
+ledger's guarded closure would also pass (`ledger.completion_findings`:
+invariants verified since its start, no delegation still open); until then
+the step answers `complete` with `needs` naming what is owed.
+
+Every report carries the host-loop verdict `loop`: `{"continue": true,
+"reason": null}` while an agent can act, and `{"continue": false, "reason":
+<action>}` exactly when the action is `done`, `blocked`, `stalled` or
+`unknown`; the text form ends with `loop: continue` or `loop: stop
+(<reason>)`. A host loop — Claude Code `/loop`, Codex `/goal`, a headless
+shell loop, `shared/loop.sh` — ends on that verdict and on nothing else
+the agent infers ([`../guide/loops.md`](../guide/loops.md)).
+
+The step adds no authority: every action still runs through the ledger's
+gates, and an agent that has not read the plan this session reads the
+execute contract before its first write.

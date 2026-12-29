@@ -165,10 +165,10 @@ class ClaudeCodeCustomBackendTests(unittest.TestCase):
 
     def test_default_profile_env_snapshot_oauth(self) -> None:
         captured = _capture_provider_call(
-            reviewer.ClaudeCodeProvider(api_key="sk-ant-oat01-tok", model="auto")
+            reviewer.ClaudeCodeProvider(api_key="sk-ant-oat01-fake-tok", model="auto")
         )
         env = captured["kwargs"]["env"]
-        self.assertEqual(env.get("CLAUDE_CODE_OAUTH_TOKEN"), "sk-ant-oat01-tok")
+        self.assertEqual(env.get("CLAUDE_CODE_OAUTH_TOKEN"), "sk-ant-oat01-fake-tok")
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertNotIn("--model", captured["argv"])
 
@@ -200,9 +200,9 @@ class ClaudeCodeCustomBackendTests(unittest.TestCase):
 
     def test_subscription_token_on_custom_backend_fails_fast(self) -> None:
         with self.assertRaises(ValueError) as ctx:
-            self._zai_provider(api_key="sk-ant-oat01-tok").auth_env_vars()
+            self._zai_provider(api_key="sk-ant-oat01-fake-tok").auth_env_vars()
         self.assertIn("api.z.ai", str(ctx.exception))
-        self.assertNotIn("sk-ant-oat01-tok", str(ctx.exception))
+        self.assertNotIn("sk-ant-oat01-fake-tok", str(ctx.exception))
 
     def test_xai_anthropic_compatible_profile(self) -> None:
         prof = reviewer.resolve_endpoint_profile("https://api.x.ai", "claude-code")
@@ -413,6 +413,23 @@ class CodexCustomToolWarningTests(unittest.TestCase):
     def test_no_warning_on_azure(self) -> None:
         msgs = self._run("https://myres.services.ai.azure.com/openai/v1")
         self.assertFalse(any("422" in m for m in msgs), msgs)
+
+class CodexBackendGateTests(unittest.TestCase):
+    """The v2.4.0 chat-completions backends are Codex-impossible (wire_api
+    responses vs chat-completions surfaces): fail fast, never half-start."""
+
+    def test_codex_cannot_reach_chat_completions_only_backends(self) -> None:
+        for kind in ("deepseek", "moonshot", "minimax", "qwen", "gemini", "openrouter"):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError) as ctx:
+                    reviewer._assert_codex_backend_supported(kind)
+                self.assertIn("provider: openai", str(ctx.exception))
+
+    def test_responses_capable_kinds_still_allowed(self) -> None:
+        # Azure / Z.ai implement the Responses API; xAI and custom gateways
+        # keep the existing freeform-tool warning path instead.
+        for kind in ("azure", "zai", "xai", "custom"):
+            reviewer._assert_codex_backend_supported(kind)  # must not raise
 
 if __name__ == "__main__":
     unittest.main()

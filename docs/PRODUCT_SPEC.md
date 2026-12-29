@@ -51,7 +51,7 @@ It is **not** a replacement for human code review. It's an additional reviewer t
 | Emergency-bypass label | Opt-in `skip-review-label` short-circuits to success (no LLM call, no findings, no IAR state mutation) when the label is present — hotfixes / rollbacks. Disabled by default; consumers must restrict who can apply the label. See [`TRIGGER_MODES.md` § Emergency-bypass label](TRIGGER_MODES.md). |
 | Auto-collapse | Previous bot reviews are marked `OUTDATED` on every new push so only the latest is visually active. Per-provider marker so multiple providers can co-exist on one PR. |
 | Tracking comment | A spinner comment with a stable `<!-- ai-pr-reviewer-marker -->` marker transitions in-place from `Working…` to `View review →`. |
-| Self-healing on 422 | If GitHub rejects the review because one comment anchored outside the diff, the action retries summary-only instead of losing every comment. |
+| Self-healing on 422 | If GitHub rejects the review because one comment anchored outside the diff, the action retries with only the comments whose anchor is inside a diff hunk, then summary-only as a last resort — one bad anchor no longer costs every other comment. |
 | PR metadata checks | Optional PR description review (`pr-description-mode: warn` or `autocomplete`) and AI-driven complexity labeling (`complexity-labels-enabled`). |
 | External-contributor gate | Optional `author-association`-based skip so drive-by fork PRs don't burn LLM budget until a maintainer signs off. |
 | Iteration-Aware Review | Content-anchored fingerprinting + four convergence policies (default `first-pass-exhaustive`) + hardcoded critical-always-surfaces rail + safety net + human escape label. Solves the "same warnings re-posted on every re-run" symptom without silencing anything the reviewer should still surface. See [`ITERATION_AWARENESS.md`](ITERATION_AWARENESS.md). |
@@ -81,9 +81,9 @@ It is **not** a replacement for human code review. It's an additional reviewer t
 ### GitHub Action
 
 - **License:** MIT.
-- **Channel:** GitHub Marketplace (publicly searchable at [`marketplace/actions/ai-diff-reviewer`](https://github.com/marketplace/actions/ai-diff-reviewer)) + direct repo URL for `uses: DailybotHQ/ai-diff-reviewer@v2`.
+- **Channel:** GitHub Marketplace (publicly searchable at [`marketplace/actions/ai-diff-reviewer`](https://github.com/marketplace/actions/ai-diff-reviewer)) + direct repo URL for `uses: DailybotHQ/ai-diff-reviewer@v3`.
 - **Repo path:** `DailybotHQ/ai-diff-reviewer`.
-- **Versioning:** SemVer. Default pin is the moving major `@v2` (tracks latest `v2.x.y`).
+- **Versioning:** SemVer. Default pin is the moving major `@v3` (tracks latest `v3.x.y`).
 - **Runners × backends:** as of `v2.1.0` the action ships **six runners** across two families, and an optional `api-base` input that points a runner at another backend:
   - Chat-completions family (this action drives the tool-use loop): `anthropic`, `openai`.
   - Agent-runner family (vendor CLI drives the loop; findings return via `.aiprr/findings.json`): `claude-code`, `cursor`, `codex`, `grok`.
@@ -94,7 +94,7 @@ It is **not** a replacement for human code review. It's an additional reviewer t
 
 - **License:** MIT (same repository).
 - **Channel:** [skills.sh](https://skills.sh) via `npx skills add DailybotHQ/ai-diff-reviewer --skill ai-diff-reviewer` — a one-liner that vendors the skill into `.agents/skills/ai-diff-reviewer/` and records the pinned version in `skills-lock.json`.
-- **Versioning:** the skill package's `version:` frontmatter is bumped in lockstep with the Action's tag by [`auto-release.yml`](../.github/workflows/auto-release.yml). Pinning `DailybotHQ/ai-diff-reviewer@v2.0.0` on both surfaces guarantees the exact same review methodology on both.
+- **Versioning:** the skill package's `version:` frontmatter is bumped in lockstep with the Action's tag by [`auto-release.yml`](../.github/workflows/auto-release.yml). Pinning `DailybotHQ/ai-diff-reviewer@v3.0.0` on both surfaces guarantees the exact same review methodology on both.
 - **Agent support:** any coding agent that reads the Open Agent Skills format — Cursor, Claude Code, Codex CLI, Gemini CLI, GitHub Copilot's agent mode, Cline, Windsurf, OpenClaw.
 - **Dogfooded install:** this repo also vendors its own skill copy at [`.agents/skills/ai-diff-reviewer/`](../.agents/skills/ai-diff-reviewer/) using the exact same `npx skills` install path, refreshed automatically after every release by `auto-release.yml` Step 3.5.
 
@@ -111,7 +111,7 @@ It is **not** a replacement for human code review. It's an additional reviewer t
 
 ## Current major + roadmap (not a commitment)
 
-**Current major: v2** — pin `uses: DailybotHQ/ai-diff-reviewer@v2`. See [`MIGRATION_v2.md`](MIGRATION_v2.md).
+**Current major: v2** — pin `uses: DailybotHQ/ai-diff-reviewer@v3`. See [`MIGRATION_v2.md`](MIGRATION_v2.md).
 
 | Version | Headline |
 |---|---|

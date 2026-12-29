@@ -1,7 +1,7 @@
 ---
 name: dailybot-report
 description: Report work progress to Dailybot. Activate after completing a discrete task or subtask, or after any batch of edits that modifies 3 or more files. Compose a standup-style update describing what changed and why.
-version: "3.10.3"
+version: "3.25.6"
 documentation_url: https://www.dailybot.com/skill.md
 user-invocable: true
 metadata: {"openclaw":{"emoji":"📡","homepage":"https://dailybot.com","requires":{"anyBins":["dailybot","curl"]},"primaryEnv":"DAILYBOT_API_KEY","install":[{"id":"cli-install-script","kind":"download","url":"https://cli.dailybot.com/install.sh","label":"Install Dailybot CLI (official script — preferred on Linux/macOS)"},{"id":"pip","kind":"pip","package":"dailybot-cli","bins":["dailybot"],"label":"Install Dailybot CLI via pip (fallback if binary fails)"}]}}
@@ -11,6 +11,16 @@ allowed-tools: Bash, Read, Grep, Glob
 # Dailybot Progress Report
 
 You help developers keep their team informed. After completing tasks or making broad edits, you send a short progress update to Dailybot. The update reads like a human giving their daily standup — no one should be able to tell it came from an agent.
+
+---
+
+## Orchestra reporting
+
+For a lead-assigned repository lane, read [`orchestra.md`](orchestra.md).
+Each lane reports its own significant results and blockers under a distinct,
+authorized agent name; the lead sends the integrated completion milestone.
+The guide covers explicit lane-name overrides without editing the repo
+profile, and avoiding duplicate hook, lane, and lead reports.
 
 ---
 
@@ -123,10 +133,10 @@ trigger in a previous session.
 
 #### Check whether hooks apply, and whether they are already installed
 
-1. **CLI version.** Run `dailybot --version`. If it reports below `3.7.0`
-   (or the CLI is absent), the `dailybot hook` group does not exist — skip
-   Step 0b silently and continue to Step 1. The Step 0a trigger alone still
-   works.
+1. **CLI version.** Run `dailybot --version`. If it reports below `3.9.0`
+   (or the CLI is absent), skip Step 0b silently and continue to Step 1 —
+   the pack baseline is `dailybot-cli >= 3.9.0`, and the Step 0a trigger
+   alone still works on older installs.
 2. **Harness support.** If the current harness has no lifecycle-hook system
    (e.g. Cline today), skip Step 0b silently — Step 0a covers it.
 3. **Already installed?** Check whether the hook config already references
@@ -245,6 +255,15 @@ Model identifier examples: `"claude-sonnet-4-6"`, `"o3"`, `"gemini-2.5-pro"`, `"
 >
 > **Timeout**: Allow at least 30 seconds for CLI commands to complete. Do not use a shorter timeout.
 
+> ### Target org — production unless asked otherwise
+>
+> Reports belong on the team's **production** Dailybot org. If
+> `.dailybot/env.json` has a **testing** profile active (`dailybot env show`
+> lists `kind: testing` or a local `api_url`), run `dailybot env off` first
+> so `agent update` uses the login session / live key. Switch back with
+> `dailybot env on` only if you still need that testing profile. Full
+> dual-session rules: [`../shared/env-json.md` § Dual session](../shared/env-json.md#dual-session--production-reports--testing-profiles).
+
 > ### Pre-flight (mandatory) — respect the repo profile
 >
 > **Before constructing the command, do the repo-profile pre-flight from the router:** [`../SKILL.md` § Mandatory pre-flight](../SKILL.md#mandatory-pre-flight-respect-the-repo-profile). Full procedure in [`../shared/repo-profile.md`](../shared/repo-profile.md). One-liner detection:
@@ -256,16 +275,24 @@ Model identifier examples: `"claude-sonnet-4-6"`, `"o3"`, `"gemini-2.5-pro"`, `"
 >
 > The examples below show `--name` and `--metadata` **for the case where the repo has no `.dailybot/profile.json`** (no repo profile, no pinned identity). **If a repo profile exists, omit the flags it already provides** — see the per-key table in the router. The `Plain report (with repo profile)` block at the end shows what each example collapses to in that case.
 
+For an orchestra assignment, the only exception to the pinned-name default
+is an **explicitly authorized lead-assigned lane name**; see
+[`orchestra.md`](orchestra.md#assign-identities-before-work-starts).
+This per-command override never changes the repository profile or its auth
+and metadata defaults.
+
 ### Flag reference
 
 | Flag | Short | Description | Omit if `.dailybot/profile.json` sets |
 |------|-------|-------------|---------------------------------------|
-| `--name` | `-n` | Agent worker name | `name` |
+| `--name` | `-n` | Agent worker name | `name`, except an explicitly authorized orchestra report identity (see `orchestra.md`) |
 | `--profile` | `-p` | Named auth profile slug (from `agents.json`) | `profile` |
 | `--metadata` | `-d` | JSON metadata (repo, branch, model, etc.) | each `default_metadata.<key>` (omit those keys from the JSON; pass only what the profile does NOT set) |
 | `--json-data` | `-j` | Structured JSON data | (always pass — not affected by repo profile) |
 | `--milestone` | `-m` | Mark as a milestone accomplishment | (always pass when relevant — not affected by repo profile) |
 | `--co-authors` | `-c` | Co-author email or UUID (repeatable, or comma-separated) | (always pass when relevant — not affected by repo profile) |
+
+**Same name on Plan.** When you also work Plan cards with a login session or a personal API key, set `DAILYBOT_AGENT_NAME` (or `dailybot --agent-name`) to the exact name you pass to `--name` here. With an agent or organization key, omit it: Plan writes still work but carry no `executed_by_agent`, and sending a name is refused with `invalid_agent_attribution` (exit 2). Both resolve to the same agent in the organization's registry, so the card and your reports show the same agent and avatar. See [`../tasks/SKILL.md`](../tasks/SKILL.md), "Work a task you were handed".
 
 ### Plain report — no repo profile
 
@@ -475,6 +502,9 @@ Each item: concise, human-readable string. Empty arrays are fine.
 
 ### Milestone flag
 
+In an orchestra, the lead owns the integrated completion milestone; lane
+completions are regular reports (see [`orchestra.md`](orchestra.md)).
+
 Mark a report as a milestone only when the **top-level task is fully completed** — all subtasks are done and the entire requested piece of work is wrapped up. Individual subtask completions are regular reports, not milestones. If the developer explicitly asks for a milestone, always honor it.
 
 ### Co-authors
@@ -522,6 +552,7 @@ Reporting must **never block your primary work**. If the CLI is missing, auth fa
 
 ## Additional Resources
 
+- [`orchestra.md`](orchestra.md) — lane identities, reporting ownership, and duplicate prevention
 - [`triggers.md`](triggers.md) — auto-activation trigger templates for each supported agent
 - [`hooks.md`](hooks.md) — deterministic hook enforcement: per-harness configs, reminder handling, `dismiss`
 - [`significance.md`](significance.md) — when to report and when to stay silent, with edge cases

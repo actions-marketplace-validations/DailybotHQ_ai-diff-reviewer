@@ -45,12 +45,36 @@ Agent-runner providers don't hit this section — they own their own loop intern
 **Worst-case cost per review** (in Anthropic API terms, using the defaults):
 
 - Up to **30 turns** × up to **8192 output tokens** = ~245 K output tokens.
-- Input token growth is bounded by `MAX_CONVERSATION_TURNS_RETAINED = 12` on retained turn-pairs plus the seed diff (capped at `MAX_DIFF_CHARS = 200 000` chars — see below).
-- Since v2.1.0 follow-up rounds run in **incremental mode**: the seed message carries only the hunks changed since the last reviewed head plus the prior-findings table, and both the inline cap and `max-turns` scale with the delta (floors: 3 comments, 6 turns). On a typical "push a fix" round this is the largest saving of all — most of the PR diff is not sent at all. See `docs/ITERATION_AWARENESS.md § 14`.
+- Input token growth is bounded by `MAX_CONVERSATION_TURNS_RETAINED = 12` on retained turn-pairs plus the seed message (patches budgeted at `FIRST_MESSAGE_PATCH_BYTES = 120 000` bytes — see below; anything beyond is fetched on demand with `get_patch`).
+- Since v2.1.0 follow-up rounds run in **incremental mode**: the seed message carries only the hunks changed since the last reviewed head plus the prior-findings table, the inline cap scales with the delta (floor 3 comments) and, since v3 (RFC-06), the turn budget is `clamp(4 + 1.5 × changed files + 1 × outstanding findings, 4, max-turns)` — ≈ 8–12 turns on a typical 1–3-file follow-up instead of the full cap; a follow-up with no code change spends **zero** review turns (the verifier re-reads the outstanding anchors instead). Measured (Task 27): on PR #61's real deltas the grok leg went from 4.16 M input tokens ($1.69) on a full round to 0.98–1.60 M ($0.53–0.77) on small incremental pushes (−62 … −76 %), the glm leg from 6.9–7.2 M to 3.4–4.4 M (−37 … −52 %); a no-change round costs ≈ $0.007 (verifier only). On a typical "push a fix" round this is the largest saving of all — most of the PR diff is not sent at all. See `docs/ITERATION_AWARENESS.md § 14.5`.
 - Since v2.1.0 the seed diff is **cached** on Anthropic (a second `cache_control` breakpoint on the first user message), so on turns 2..N it is billed at the cache-read rate (~10 % of input) instead of full price; combined with diff shaping (`ignore-paths`) this is where most of the per-review input cost went. Watch the per-call `usage:` log line for `cache_read`.
 - Realistic reviews come in **well under** the ceiling: typical runs terminate on `submit_review` after 5–15 turns.
 
 If you increase `max-turns` or `MAX_CONVERSATION_TURNS_RETAINED`, **estimate the token impact first**. `AGENTS.md` DON'T #9 makes this explicit: raising defaults without measuring the per-review cost delta is not merged.
+
+### Risk-tiered budgets (v3, RFC-06)
+
+Every run classifies the change inventory deterministically (paths, statuses, binary / mode-change / omitted flags, line counts — never PR metadata) into a risk tier and takes its budget row from one table (`BUDGET_MATRIX`):
+
+| Tier | When | Max turns | Review alias | Output tokens / turn | Verifier | Patch bytes in the first message |
+|---|---|---|---|---|---|---|
+| `low` | only docs / tests / generated files, ≤ 300 lines, inventory complete | 8 | `balanced` | 4 096 | criticals only | 60 k |
+| `standard` | any code file, nothing sensitive, inventory complete | 20 | `balanced` | 8 192 | criticals + 30 % of warnings | 120 k |
+| `elevated` | prompts / policy, workflow / CI or dependency files; a mode change; incomplete inventory; > 1 500 lines | 30 | `balanced` | 8 192 | all criticals + all warnings | 200 k |
+| `critical` | policy or CI files **together with** code; an unknown file; a `high-risk-paths` match | 40 (the only raise: ≈ +$0.15–0.35 at grok-4.5 rates, on the rarest tier) | `deep` where the kind has one, else `balanced` | 8 192 | all | 200 k |
+
+`budget-profile: fixed` restores today's constants (30 turns, `balanced`, 8 192, 30 %, 120 k) for every tier; an explicit `max-turns` (other than the default) is a ceiling a tier never exceeds; `high-risk-paths` raises, nothing lowers; `economy` is never a review alias. On a CLI runner with a native turn cap (`grok --max-turns`) the tier **row's** turns (8 / 20 / 30 / 40) become that cap when `agent-max-turns` is unset — neither the in-process `max-turns` ceiling nor the incremental delta budget reaches a CLI, because a CLI turn is not an in-process turn (the dogfood's `max-turns: 12` stopped the grok CLI at 12 on a `critical` PR before this was separated). A CLI that stops at its cap yields an **incomplete** review (BC-04), never a crashed run. `fixed` leaves the CLI uncapped, as before v3. Since v3.4.0 the findings directive states the cap to the CLI and asks for a complete findings file by turn N − max(3, N // 5), overwritten later, so a cap stop after that turn posts the findings it holds; a stop with no file retries once with the tier cap doubled (bounded at 80, never above an explicit `agent-max-turns`). Field data behind it: on three consumer repositories over one month, 36 of 69 failed Grok runs were cap stops with no findings file, and successful `standard`-tier reviews used 13–20 turns against a cap of 20 — consumers that see cap stops should set `agent-max-turns: '45'`. The raw diff is kept up to the largest row's patch budget (200 kB), so a tier's byte budget — including the output-token cap on the chat-completions runners — always binds (Final Review fixes, 2026-09-24). The tier is written to the change inventory, the run record (`budget.risk_tier`) and the structured output. 
+
+**Measured (Phase 4, 2026-09-24, grok CLI lane, verifier on; `tests/eval/records/campaigns/phase4-*`).** 33 corpus cells × 3 under `auto` and `fixed`, plus the `critical` row forced with `high-risk-paths: **` on the 21 critical trees:
+
+| Tier | Cells | Cost / run `auto` vs `fixed` | Recall `auto` vs `fixed` | Turns used (mean) | Cap-exhausted zero-finding runs |
+|---|---|---|---|---|---|
+| `low` | 3 | $0.092 vs $0.106 (−14 %) | no labelled defects on the docs-only cases; 0 FP in both | 4.3 | 0 |
+| `standard` | 19 | $0.100 vs $0.102 (−1 %) | 57 / 57 vs 57 / 57 | 4.1 | 0 |
+| `elevated` | 11 | $0.097 vs $0.104 (−4 %) | 7 / 18 vs 11 / 18 — one coverage-probe label (C063) is satisfied differently at the row's 200 kB patch budget; C090 within the repetition swing | 4.1 | 0 |
+| `critical` (forced; grok-4.6) | 21 | $0.155 vs $0.114 (+41 %, vs the `phase2-rc` grok-4.5 baseline) | **63 / 63** vs 60 / 63; adjudicated precision 1.0 (74 / 74) | 4.7 | 0 |
+
+Reading: on small fixtures the turn rows never bind (≈ 4 turns used), so the tiers move cost only through patch bytes and the verifier sample (−1 … −14 %); the `critical` row's extra cost is the `deep` model and it bought the three planted criticals the baseline missed at unchanged precision. Cap-exhausted zero-finding runs: 0 / 261. The recall guard held (no cell beyond the −2 blocking rule); the verdict `records/verdicts/phase4-tiers.json` is non-blocking and not promotable (deltas below the 38 % floor). What the corpus cannot show — a run that actually reaches the row's cap — the dogfood did: the grok CLI stopped at its native cap on PR #63, which is where the incomplete-on-cap behaviour above comes from.
 
 ## The agent-runner budget
 
@@ -89,8 +113,11 @@ Every tool the model can call has a hard cap so a bad `read_file(path, limit=999
 | [`MAX_TOOL_OUTPUT_BYTES`](../scripts/reviewer.py) | `32_000` | Any tool result larger than this is truncated with a pointer telling the model to narrow the call. |
 | [`MAX_FILE_READ_LINES`](../scripts/reviewer.py) | `2_000` | Hard ceiling on `read_file` line count per call. |
 | [`MAX_SEARCH_RESULTS`](../scripts/reviewer.py) | `200` | Hard ceiling on `grep` / `glob` result counts. |
-| [`MAX_DIFF_CHARS`](../scripts/reviewer.py) | `200_000` | Cap on the seed diff embedded in the first user message. Larger diffs are truncated with a pointer to `read_file`. |
-| [`DEFAULT_IGNORE_PATH_GLOBS`](../scripts/reviewer.py) | lockfiles, `*.min.*`, `*.map`, `node_modules/`, `vendor/`, `dist/`, snapshots | Diff sections removed **before** the `MAX_DIFF_CHARS` cap and reported to the model as omitted. Extended by `ignore-paths`. |
+| [`FIRST_MESSAGE_PATCH_BYTES`](../scripts/reviewer.py) | `120_000` | v3: byte budget for the patches embedded in the first user message. Files are embedded **whole, in inventory order, while they fit** (greedy); the rest are listed under `## Not embedded — fetch on demand` and fetched with `get_patch` (in-process) or `git diff <base>...<head> -- <path>` (CLI lanes). Lowered from the old 200 000-char single blob. RFC-06 tiers override it (60 k / 120 k / 200 k). |
+| [`MAX_DIFF_CHARS`](../scripts/reviewer.py) | `= FIRST_MESSAGE_PATCH_BYTES` | Ceiling on the diff kept on `PRContext`; a section cut by the ceiling is never embedded half-way. The embedding rule is per file (above), not this constant. |
+| [`MAX_PATCH_CHARS`](../scripts/reviewer.py) | `40_000` | Per-call cap of `get_patch`; a truncated answer lists the remaining hunk indices. |
+| [`MAX_TOOL_TRACE_ENTRIES`](../scripts/reviewer.py) | `500` | Bound on `ReviewState.tool_trace` (name, redacted args, result hash per tool call). |
+| [`DEFAULT_IGNORE_PATH_GLOBS`](../scripts/reviewer.py) | lockfiles, `*.min.*`, `*.map`, `node_modules/`, `vendor/`, `dist/`, snapshots | Diff sections removed **before** the byte budget applies and reported to the model as omitted (inventory flag + `## Omitted` block). Extended by `ignore-paths`. |
 
 These caps mean the model **cannot** flood its own context. A huge file or an over-broad grep degrades gracefully into a truncation message — the review continues, the offending call retries with a narrower scope.
 
@@ -122,7 +149,7 @@ The workflow log is a scarce resource — it's what a human debugs a review from
 
 GitHub's `POST /pulls/{n}/reviews` is atomic: if **any** inline comment anchors a line outside the diff, the entire request is rejected with HTTP 422 and the whole review is lost. This is a real failure mode the model can trigger even with `MAX_INLINE_COMMENTS = 10`.
 
-The runtime handles this by **retrying summary-only** on 422 — the review still posts, the count of dropped inline comments is surfaced via the `inline-dropped` output, and the tracking comment tells the human what happened. Preserving this fallback is a non-negotiable invariant: any new submission path MUST retain 422 recovery (`AGENTS.md` DON'T #8).
+The runtime handles this by **retrying once with only the comments whose anchor is provably inside a diff hunk** (v2.3.1), then summary-only as a last resort — the review still posts, dropped anchors are logged by `path:line`, the count is surfaced via the `inline-dropped` output, and the tracking comment tells the human what happened. Preserving this fallback is a non-negotiable invariant: any new submission path MUST retain 422 recovery (`AGENTS.md` DON'T #8).
 
 ## Cost knobs consumers actually pull
 
@@ -276,6 +303,35 @@ Example CI dashboard snippet — surface cost telemetry as a workflow annotation
     cost=${{ steps.review.outputs.iteration-cost-vs-baseline-estimate }} \
     tokens=${{ steps.review.outputs.iteration-tokens-used }}"
 ```
+
+## Measured noise floor and the eval-gate verdict (v3)
+
+Since v3 every run writes a `run-record/3.0` file (`.aiprr/run-record.json`) with cost, usage, turns and separated timings, and the eval gate ([RFC-01](rfc/v3/01-eval-gate-contract.md)) reasons over replicated runs of the pinned corpus instead of single dogfood logs. The first measured floor (Phase 0, 2026-09-23, 3 repetitions per cell; default lane grok-4.5 CLI `balanced` unless noted):
+
+| Set | Cells | Cost spread median `(max−min)/mean` | Worst | Recall swing | Mean cost / run |
+|---|---|---|---|---|---|
+| 7 historical PRs (`phase0-floor`) | 7 | 0.252 | 0.403 | 1 defect (1 of 7 cells) | $0.60 (range $0.34–$1.46) |
+| 21 critical fixture trees (`phase0-trees-critical`) | 21 | 0.294 | 0.680 | 0 | $0.093 |
+| 7 historical PRs, Claude Code on Z.ai `glm-5.3-flash` (`phase0-floor` glm) | 7 | 0.206 | 0.305 | 2 defects (2 of 7 cells) | $1.50 (range $0.89–$3.47, list price) |
+| **All baseline lanes** | **35** | **0.268** | **0.680** | **2** | — |
+| *v3 re-stamp (2026-09-24)* — 7 historical PRs, in-process `openai` runner on xAI (`phase1-parity`) | 7 | 0.410 | 1.221 | 2 | $0.354 |
+| 21 critical trees, v3.0 prompt, verifier off / on (`phase1-precision-off` / `-on`) | 21 / 21 | 0.405 / 0.312 | 0.801 / 0.954 | 1 / 1 | $0.109 / $0.104 |
+| 21 critical trees, release-candidate runtime, verifier on (`phase2-rc`) | 21 | 0.387 | 0.927 | 1 | $0.114 |
+| **All v3-prompt lanes (the floor in force)** | **70** | **0.370** | **1.22** | **2** | — |
+
+What this means when reading cost numbers: two identical runs of the same PR routinely differ by a quarter of their cost, and a single PR moved from 6 to 9 turns between repetitions. A cost claim below ≈ 38 % on a paired comparison is inside the noise and is not promotable (v3 re-stamp; v2 said 27 %); a recall claim needs a net gain of 3 defects; a change is blocking when the lane's median spread widens past 1.5 × this baseline (0.56) or any cell exceeds 1.3. The verdict file that encodes the decision is `verdict/1.0` (`tests/eval/schemas/verdict.schema.json`, example in `schemas/examples/`), produced by `python3 tests/eval/determinism.py verdict --baseline DIR --candidate DIR`, and the release workflow refuses to cut a release without a fresh non-blocking one ([`RELEASE_RECOVERY.md`](RELEASE_RECOVERY.md) → "Release skipped by the eval gate"). Raw records and summaries: `tests/eval/records/campaigns/`.
+
+### Verifier cost (v3, measured)
+
+The verifier ([RFC-03](rfc/v3/03-verification-and-evidence.md), input `verifier`, default on) re-reads the anchor of every claimed critical and a 30 % sample of warnings with the `economy` alias and at most four tool calls. Measured on the Phase 1 precision campaign (Task 19, 2026-09-24; 70 verifications over 62 grok-4.5 reviews of the 21 critical fixture trees, verifier = grok-4.5 on xAI):
+
+| Per verified finding | Per tree review ($0.104 mean) | Per PR-class review (projected from the Phase 0 grok floor: 0.10 criticals + 1.86 warnings → ≈ 0.65 verifications) |
+|---|---|---|
+| ≈ 3.0 k input + 0.36 k output tokens, 10.1 s, $0.0088 (max 6.5 k / 20 s / $0.016) | +$0.010 ≈ +9.6 % | ≈ +$0.006 ≈ +1 % of $0.60 |
+
+Verifier wall-clock is serial after the review loop (`timings.verifier_seconds` in the run record), so a PR with three claimed criticals adds ≈ 30 s. The knobs are `verifier: off` (claimed criticals then publish as annotated warnings — see [STRICTNESS](STRICTNESS.md)), `verifier-model` (an explicit id or alias) and `strict-unverified-criticals`.
+
+**Prompt-cache lottery in the cost floor.** On xAI-backed lanes the same review repeated three times routinely differs by a third in cost while its token *totals* are near-identical: the cached share of input swings between ≈ 35 % and ≈ 90 % from one repetition to the next (Phase 0 trees: cache-normalised token spread median 0.02 versus real-cost spread 0.29). Cost spreads in this document therefore mix provider-side cache warmth with genuine behaviour; the v3.0 prompt and first message also widened the *behavioural* part on the tree corpus (cache-normalised spread 0.24–0.28, turns 3–9 where v2 used 3–4) at unchanged recall — recorded as a Stage Gate B item in the plan, not folded into the thresholds.
 
 ## Complete token accounting and focused context
 

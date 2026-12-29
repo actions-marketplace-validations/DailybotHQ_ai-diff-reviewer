@@ -20,6 +20,14 @@ python3 tests/eval/run_eval.py run --repo DailybotHQ/ai-diff-reviewer --pr 46 \
 python3 tests/eval/run_eval.py score results/*.json
 ```
 
+```bash
+# fixture tree (v3): no GitHub access, no worktree — the case's base/head trees are
+# materialised as two commits in a temp repo; scored against the case's own labels;
+# writes <out>.run-record.json (run-record/3.0, repo_kind=fixture_tree)
+python3 tests/eval/run_eval.py run --tree tests/eval/cases/C001.json --provider openai \
+  --api-base https://api.x.ai/v1 --model grok-4.5 --api-key-env XAI_API_KEY --out results/xai-C001.json
+```
+
 Prerequisites: `gh auth token` (the PR context is fetched from GitHub), a
 worktree checked out at the PR head (`git worktree add <dir> <head-sha>`), the
 vendor credential in the environment.
@@ -44,3 +52,29 @@ that expose it, estimated otherwise) · wall clock.
 Adding a PR: pick a merged PR with at least one defect that was later fixed,
 label it from the fix commits (not from a model's output), and record the
 date; extend the label set only from evidence.
+
+## Comparison-harness tooling (PLAN_jev_review_acceleration)
+
+Two more modules live here; only the `test_*.py` files under `tests/` join
+`unittest discover`:
+
+| Module | Role | Network |
+| --- | --- | --- |
+| `corpus_validate.py` | strict v2 corpus validator (`cases/`), floors + blinded-adjudication enforcement | none |
+| `jev_experiment.py` | controlled-comparison driver: `init`/`validate`/`dry-run`/`report` over the corpus with deterministic group-coherent splits and budget caps | `dry-run` is zero-call by construction; `report` exits 1 unless promotion criteria hold |
+
+## Eval-gate tooling (v3, RFC-01)
+
+| Module | Role | Network |
+| --- | --- | --- |
+| `schema_check.py` | stdlib JSON-Schema-subset validator; `--all` checks every shipped schema against its example | none |
+| `records_validate.py` | offline validator of `records/` (run records, verdicts, campaign manifests, sealed adjudication records; `run_eval` result twins are skipped) | none |
+| `determinism.py` | cells + noise floor over run records; `verdict` applies the RFC-01 promotion/blocking rules (`verdict/1.0`) | none |
+| `campaign.py` | budgeted campaign driver (`plan` / `dry-run` / `run`): projection first, hard stop at 90 % of `--budget-usd` (F8), resumes over completed records | `run` spends provider tokens |
+| `release_gate.py` | the `auto-release.yml` precondition: newest verdict matching the runtime + prompt hashes must be fresh and non-blocking | none |
+| `adjudicate.py` | blinded, source-grounded adjudication of findings for precision (`worksheet` → verdicts → `seal` → `precision`); arm and lane hidden until seal (F7) | none |
+
+See `CORPUS.md` for the corpus contract; `run_eval.py` is covered at the top
+of this file. `run_eval.py` records full finding bodies (8 KB cap) and
+separates `setup_seconds` from provider `seconds` — scoring behavior for old
+result files is unchanged.

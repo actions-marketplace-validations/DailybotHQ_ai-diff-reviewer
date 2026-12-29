@@ -1,5 +1,9 @@
 # DWP_SPECIFICATION.md — Deep Work Plan Specification
 
+> **Version scope:** This is a retained v5.0.0 base document. The current
+> standard (8.0.0) also requires the applicable `V6_*.md` extensions, their
+> v7 additions and `LOOP_ENGINEERING.md`, indexed in [README.md](README.md). Existing v5 plans keep this document’s recorded rules.
+
 ## Abstract
 
 This document specifies the **Deep Work Plan (DWP)** workflow: a framework-agnostic,
@@ -35,7 +39,7 @@ workspace. Archetype-specific behavior is called out inline, especially in §8
 
 Three version series coexist on purpose and never compare: the skill **package**
 `version:` (release-managed), the **DWP standard** this document versions
-(2.x and 4.x historical, 5.x current — there is no 3.x standard; the v3 launch
+(2.x and 4.x historical, 5.x retained as the base, 6.x and 7.x retained, 8.x current — there is no 3.x standard; the v3 launch
 was a product release), and the **schema URLs** (`plan-state/v2.json`,
 `plan-state/v5.json` — a schema-shape series, not the standard's version; the
 v5 URLs are **generation snapshots** of the v2 shape, adding no property).
@@ -114,7 +118,7 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
 | Term | Definition |
 |------|-----------|
-| **Plan** | A directory of markdown files specifying an objective and its tasks. Named `PLAN_{snake_case_name}/`. |
+| **Plan** | A directory of markdown files specifying an objective and its tasks. Newly authored plans are named `PLAN_<id>_<snake_case_name>/`; earlier names remain valid. |
 | **Task** | An atomic unit of work, defined in `{N}.task_{title}.md`. |
 | **Lite plan** | An executable plan whose compact task records live in `README.md`; it carries the normal state, validation and Final Review contract. |
 | **Full plan** | An executable plan whose task records live in individual task files; a Lite plan may promote to this representation without losing history. |
@@ -124,6 +128,11 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 | **Executive Report** | An optional, on-request stakeholder artifact generated after completion (§6.3). |
 | **Orchestrator plan** | A plan in an orchestrator hub that creates and coordinates **child DWPs** in sub-repos. |
 | **`.dwp/`** | The gitignored repo-root output directory: `.dwp/plans/`. |
+| **Harness** | The agent scaffolding a DWP repository carries: `AGENTS.md`, `docs/`, `.agents/` and the installed skill. **The repository is the harness**: these files are versioned and travel with the code. |
+| **Session-durable** | A plan survives sessions, context resets and agent changes in the repository's working copy. Any agent working there can resume it, including several agents on one plan. Every plan is session-durable by rule (§2). |
+| **Host-portable** | A plan can move to another machine or a fresh clone only through an explicit export (`ledger.py export`). Plans are host-portable by export, never implicitly. |
+| **Repo-durable** | Committed to version control and present in every clone. DWP plans are **not** repo-durable: `.dwp/` is git-ignored working state. A fresh clone starts without plans unless one is exported. |
+| **Spec-first** | The planning step's level in Böckeler's taxonomy of spec-driven development: the plan is written before the code, with acceptance criteria, and serves one work episode. A DWP plan is spec-first; it is not spec-anchored (kept and maintained alongside the code) and not spec-as-source (the only human-edited artifact). |
 
 ---
 
@@ -134,7 +143,7 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
   ```
   .dwp/
-  └── plans/      ← PLAN_{name}/ directories (Lite and Full alike)
+  └── plans/      ← PLAN_001_{name}/, PLAN_002_{name}/, ... (Lite and Full)
   ```
 
 - Implementations **MUST NOT** write a `.dwp/drafts/` directory. It was removed
@@ -143,10 +152,20 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
 - `.dwp/` **MUST** be git-ignored (added to the repo's `.gitignore`). Plan
   execution artifacts are working state, not tracked deliverables.
+- Durability is stated with the terms of §1.2 and never stronger: a plan is
+  **session-durable** (any agent in the working copy resumes it),
+  **host-portable** only by explicit export, and **not repo-durable**.
+  Documentation and public copy describing DWP **MUST NOT** call plans
+  version-controlled or imply that a fresh clone carries them; they **MAY**
+  say that the repository is the harness, because the harness files are
+  tracked.
 - The legacy `.agent_commands/agent_deep_work_plans/results/` tree **MUST NOT** be
   used by v2 plans. On migration, existing plans **MUST** be relocated or archived,
   and **MUST NOT** be blind-deleted (`ORCHESTRATOR_MANIFEST.md` key decision).
-- A plan **MUST** be located at `.dwp/plans/PLAN_{name}/`.
+- A plan **MUST** be located directly under `.dwp/plans/`. Newly created plans
+  **MUST** use `PLAN_<id>_<name>/`, with an increasing ID zero-padded to at
+  least three digits (`PLAN_001_...`). Existing unnumbered plan paths remain
+  valid and **MUST NOT** be renamed during this change.
 
 > **Divergence from v1.** v1's normative spec mandated
 > `.agent_commands/agent_deep_work_plans/results/plans/PLAN_{name}/` even though the
@@ -184,13 +203,13 @@ tasks, validation selection per §5, proportional-rigor tier per §11), and then
 materializes according to the mode the developer chose:
 
 - **Guided mode (default).** The flow **MUST** materialize the plan folder
-  `.dwp/plans/PLAN_{name}/` as a ready Lite plan and present **it** for review,
+  `.dwp/plans/<plan>/` as a ready Lite plan and present **it** for review,
   with the format recommendation and the signals behind it. It carries the goal,
   context, variables, task records, archetype and tier, so the developer can
   approve, promote, revise or stop in one pass. Approval stays `pending` until
   they choose; a ready plan is not an approved one.
 - **Trust mode (`trust` / `auto`).** The flow **MUST** materialize
-  `.dwp/plans/PLAN_{name}/` directly and choose its representation, because
+  `.dwp/plans/<plan>/` directly and choose its representation, because
   the developer has waived the intermediate review. The requirements analysis,
   dependency ordering, and a **plan-quality check** (numbering, links, every task
   carrying acceptance criteria and a validation gate, the Final Review present)
@@ -229,7 +248,7 @@ the only output of `create`.
 A conformant plan directory **MUST** contain:
 
 ```text
-.dwp/plans/PLAN_{name}/
+.dwp/plans/<plan>/
 ├── README.md                              ← overview, task list, rules, status (source of truth)
 ├── PROMPTS.md                             ← copy-paste execute / resume / status prompts
 ├── PROGRESS.md                            ← running narrative, one entry per completed task
@@ -251,8 +270,31 @@ mandatory Final Review. See `LITE_PLANS.md` for the authoritative layouts.
 > `{N-2}.task_security_review.md`, `{N-1}.task_skills_agents_discovery.md`, and
 > `{N}.task_executive_report.md` instead; that shape remains conformant (§6.5).
 
-- Plan names **MUST** follow `PLAN_{snake_case_name}` (lowercase, underscore-separated, 2–5 words).
+- New plan names **MUST** follow `PLAN_<id>_{snake_case_name}` (an
+  incrementing ID padded to at least three digits, then 2–5 lowercase,
+  underscore-separated words; v5 plans use at most four slug words because
+  their frozen schema counts the ID as a word). Older `PLAN_{snake_case_name}`
+  names remain valid for their recorded generations. The ID is allocated once by
+  `shared/plan_paths.py`, persists across deletion, and is part of the plan's
+  immutable identity. All selection flows accept the full name, ID, or an
+  unambiguous slug; `latest` resolves to the highest ID when numbered plans
+  exist. The layout stays flat under `.dwp/plans/`.
 - `README.md`, `PROMPTS.md`, `PROGRESS.md`, and `analysis_results/` **MUST** all be present; `manifest.json` and `analysis_results/PLAN_ANALYSIS.md` **MUST** be present in a plan authored under this version (`PLAN_STATE.md` §2; §3 above).
+- **A plan's temporary and analysis output MUST be written under that plan's own
+  `analysis_results/` directory.** It **MUST NOT** be written to the repository
+  root or to any path outside the plan folder. This covers every artifact a flow
+  produces *about* the plan — the Step 3 analysis, the skills ledger, the
+  security review, gate logs, audit reports, scratch measurements — not just the
+  named files above. When the target repository's own tooling defaults its
+  output path to the working directory (a report writer, a linter with a
+  `--report` file, an audit script), the flow **MUST** pass that tool's explicit
+  output option pointing into the plan's `analysis_results/`; it **MUST NOT**
+  accept the default and leave the artifact at the repository root. A repository
+  **SHOULD** additionally gitignore such a stray path so a missed flag cannot
+  become a commit. Freeform scratch that is *not* about a plan belongs in `tmp/`
+  (`DOCUMENTATION_STANDARD.md` §7); the distinction is that a plan's artifacts
+  are evidence a later session reads back by pointer, and evidence that is not
+  where the plan says it is has been lost.
 - At least one user-defined task plus the Final Review (§6.1) **MUST** be present in a plan authored under this version; the legacy three-task ending is accepted per §6.5.
 
 The plan `README.md` **MUST** contain: title + goal; context; plan variables (if
@@ -559,13 +601,63 @@ weakened tests, and no missing tool reported as a pass remain in force.
 > full applicable suite (§5.1.b, §6.5). No previous testing or security
 > requirement is removed; rewordings preserve their substance.
 
+### 5.1.4. The Quality Bar — Verified, Not Asserted
+
+DWP's identity is verified excellence: correctness, clarity, simplicity,
+security, performance and scalability, **proven, not asserted**. These rules
+apply to every plan and every agent that continues one:
+
+1. **Gates are hypotheses.** A new or changed gate **MUST** be shown to fail
+   on a seeded defect (or on the pre-change tree) before it is trusted, and
+   that failing run is recorded. A vacuous pass — a missing binary, an empty
+   input, zero files or tests matched, an empty log, `|| true` on a final
+   gate — is a failure. Pipelines run with `pipefail` (or the exit status is
+   otherwise preserved). A gate that only searches text the agent itself wrote
+   is a structural guard, **not** observed evidence of behavior. A task with an
+   input contract names its edge-case inputs (empty, multi-line, leading or
+   trailing whitespace) in its acceptance criteria — passing every example
+   does not prove the rule. A test of exact output checks it with a sentinel
+   (`[ "$(f x; printf s)" = $'y\ns' ]`): `$(…)` strips trailing newlines, so
+   output that drops or doubles its final newline would otherwise pass.
+   In a v6/v7 plan the ledger makes this rule visible without blocking: when a
+   gate-closed criterion that declares no `control` completes, `ledger.py
+   complete` warns and records a `§5.1.4 control missing` observation; a
+   declared control, including `exempt` with a rationale, is a decision and
+   draws no warning (ADR 0006).
+2. **Compare to the base.** Performance, coverage and size are compared
+   against the base branch (or the plan's starting revision), not only against
+   a threshold; a regression against the base is reported even when the
+   threshold still holds.
+3. **Measure first.** Task 1 of a fix, an audit or an optimization verifies
+   its premise and the measuring tool before anything is changed.
+4. **Design before build.** A non-trivial change writes down its interfaces,
+   failure modes, security posture and test plan before code.
+5. **Environment honesty.** A gate runs in a declared environment (a wrapper
+   command class for containers, an explicit working directory, a fixed
+   locale where output is compared). An environment failure is a blocker to
+   fix or report — never a pass, and never attributed to the change.
+6. **Review before the irreversible step.** The Final Review's local AI Diff
+   Review (§6.1) runs before any merge, tag or publish the plan performs,
+   against the plan's baseline. Plan completion keeps §6.1's never-block
+   contract (a missing reviewer is a recorded `local reviewer not installed`
+   finding); the merge, tag or publish step itself stays blocked on that
+   finding until the reviewer runs or the developer explicitly waives it —
+   never a silent skip. Methodology, protocol and security-relevant changes
+   **SHOULD** also get a reviewer of another vendor or agent.
+7. **Lean evidence.** `analysis_results/` holds reports, logs, digests and
+   pointers — never products, dependency trees or vendored copies; a product
+   gets its own repository or a declared touched surface.
+8. **Continuity never lowers the bar.** A successor agent inherits the same
+   gates; a handoff packet closes no criterion, relaxes no gate and skips no
+   review (`guide/swarm.md` §17).
+
 ### 5.2. Task Completion Protocol
 
 After passing validation and before advancing, the agent **MUST**, in order:
 (1) fill the task's Completion & Log with no placeholders; (2) mark the task
 `[x]` in the plan README and increment the `Plan Status` count; (3) add a 3–5
 bullet entry to `PROGRESS.md`; (4) commit (where the plan commits) with
-`{type}({scope}): {description} - Task {N} of PLAN_{name}`; (6) where the plan
+`{type}({scope}): {description} - Task {N} of {PLAN_NAME}`; (6) where the plan
 carries the state layer (§10), rewrite `state.json` atomically — task `completed`,
 gate records, outcome record, commit hash. The agent **MUST** then verify the
 README mark, the status count, the filled log, the PROGRESS entry, and a clean git
@@ -614,6 +706,13 @@ earlier versions placed in separate closing tasks are relocated: skills
 decisions move **into the task that produced the pattern** (§6.2), and the
 Executive Report becomes an **optional artifact generated on request** (§6.3).
 Nothing in the security pass is relaxed.
+
+A plan **SHOULD** keep the human's request verbatim in a note inside the plan
+folder (`analysis_results/HUMAN_NOTE.md`), and delegates **SHOULD** receive a
+pointer to it rather than a paraphrase. The approved plan (in v6/v7, the
+contract) **binds**; the verbatim request is its reference. A disagreement
+between them is resolved by an amendment, never by re-reading the request
+over the approved plan.
 
 ### 6.1. Task N — Final Review
 
@@ -836,7 +935,7 @@ hub archetype. A repository **MAY** use it; an individual repo typically does no
   (so each child inherits global decisions without re-deriving them).
 - Each target sub-repo **MUST** have a dedicated `create_child_dwp` task in the
   parent plan that: navigates into the sub-repo, reads that sub-repo's `AGENTS.md`,
-  creates `repositories/{repo}/.dwp/plans/PLAN_{child}/` with all required files,
+  creates `repositories/{repo}/.dwp/plans/{CHILD_PLAN_NAME}/` with all required files, using the child repo's allocated ID,
   and ensures the child's tasks use **that sub-repo's** validation commands.
 - Child DWPs **MUST** reference `ORCHESTRATOR_MANIFEST.md` and **MUST** follow this
   specification independently. They **MAY** be created and executed in
@@ -943,7 +1042,7 @@ candidate against all plan artifacts before writing state, verifies the actual
 files afterward, and records `analysis_results/FINALIZATION.json`. Do not add
 an invented passing gate for this invocation to the candidate it is validating.
 The receipt is external evidence, not its own prerequisite. Run
-`bash ../verify/conformance.sh --plan PLAN_name` on the actual artifacts next.
+`bash ../verify/conformance.sh --plan <plan>` on the actual artifacts next.
 
 An interrupted publication leaves `.finalizing.json`; normal verification fails
 until evidence is inspected and `python3 ../shared/finalize_plan.py PLAN_DIR

@@ -30,9 +30,9 @@ baseline AI-first conformance.
 > machine-readable state layer (`PLAN_STATE.md`). All events remain opt-in,
 > conditional, and non-blocking; the completion milestone is unchanged.
 >
-> **Additive in 2.3.0.** Version gates align with the Dailybot agent skill **3.10.3**
-> and `dailybot-cli` **>= 3.7.0** (unified floor — hooks, chat, authoring, the
-> browse/read surface, and the per-repo `.dailybot/env.json` auth added in CLI 3.7.0 ship together). §3.5 documents the paired skill's full
+> **Additive in 2.3.0.** Version gates align with the Dailybot agent skill **3.23.3**
+> and `dailybot-cli` **>= 3.9.0** (unified floor — hooks, chat, authoring, the
+> browse/read surface, and the per-repo `.dailybot/env.json` auth, which older CLIs ignore, ship together). §3.5 documents the paired skill's full
 > capability surface; this addon still wires only the `report` sub-skill.
 
 ## 1. Conventions
@@ -73,7 +73,7 @@ with explicit acceptance, and each reconciled if already present (§7):
 - The addon **SHOULD** offer the **Dailybot agent skill** as the primary path,
   because it brings its own install/consent/auth flow and the `report`
   sub-skill. Supported install methods (the addon **MUST** offer, not force):
-  - `npx --yes skills add DailybotHQ/agent-skill@v3.10.3 --skill dailybot -y`
+  - `npx --yes skills add https://github.com/DailybotHQ/agent-skill/tree/v3.25.2 --skill dailybot -y`
     (cross-agent, recommended — **pinned to a published tag**; the `skills` CLI
     records source + content hash in `skills-lock.json`), **or**
   - OpenClaw native: `openclaw skills install dailybot` (registry-managed pin).
@@ -89,7 +89,7 @@ with explicit acceptance, and each reconciled if already present (§7):
   **SHOULD NOT** install the CLI separately when the skill is being installed.
 - When the developer explicitly wants the CLI directly, the supported paths
   are, **in preference order**:
-  - `pip install 'dailybot-cli>=3.7.0'` (Python 3.10+), **or**
+  - `pip install 'dailybot-cli>=3.9.0'` (Python 3.10+), **or**
   - `brew install dailybothq/tap/dailybot` (macOS), **or**
   - The Dailybot skill's **verified installer flow** (macOS / Linux /
     Windows) — documented in the skill's `shared/auth.md` as a three-step
@@ -115,8 +115,8 @@ with explicit acceptance, and each reconciled if already present (§7):
 
 ### 3.4 Optional harness hook enforcement
 
-- When `dailybot-cli` is **>= 3.7.0** (the unified floor for the current skill
-  pack, currently **3.10.3**), the addon **SHOULD** offer — and **MAY**, with
+- When `dailybot-cli` is **>= 3.9.0** (the unified floor for the current skill
+  pack, currently **3.25.2**), the addon **SHOULD** offer — and **MAY**, with
   explicit acceptance, commit — repo-level harness hook configs whose entries
   invoke the `dailybot hook` lifecycle commands (`session-start`, `activity`,
   `post-commit`, `stop`, `dismiss`), e.g. Claude Code `.claude/settings.json`
@@ -129,7 +129,7 @@ with explicit acceptance, and each reconciled if already present (§7):
 - The addon **MUST NOT** write hook configs without explicit acceptance, and
   **MUST** merge into existing config files — never overwrite (§7). Existing
   `dailybot hook` entries **MUST** be preserved, not duplicated.
-- When the CLI is below 3.7.0, the addon **MUST** skip this offer (the §5
+- When the CLI is below 3.9.0, the addon **MUST** skip this offer (the §5
   wiring stands alone) and **MAY** suggest `dailybot upgrade` once.
 - The committed `.dailybot/profile.json` **MAY** include
   `"report": {"mode": "continuous"}` for research/docs-heavy repos so non-commit
@@ -137,13 +137,14 @@ with explicit acceptance, and each reconciled if already present (§7):
 
 ### 3.5 Paired Dailybot skill — full capability surface (informational)
 
-The Dailybot agent skill (currently **3.10.3**, source
+The Dailybot agent skill (currently **3.25.2**, source
 [`DailybotHQ/agent-skill`](https://github.com/DailybotHQ/agent-skill)) exposes
-**14 coordinated sub-skills**: report, ask, messages, email, chat,
+**17 coordinated sub-skills**: report, ask, messages, email, chat,
 conversations, health, check-ins (complete + authoring), kudos (give + browse),
 teams (list/resolve + `me`/`org`/`user get`), forms (lifecycle + authoring),
-workflows (read-only list/get), report channels, and per-repo API keys
-(`.dailybot/env.json` via `dailybot env`). **This addon wires only the
+workflows (list/get/trigger), report channels, per-repo API keys
+(`.dailybot/env.json` via `dailybot env`), organization labels, featured
+stars, and Plan (Beta; `dailybot plan`, CLI `>= 3.25.0`). **This addon wires only the
 `report` sub-skill** into DWP plan execution (§5). The other capabilities are
 available when the developer invokes the Dailybot skill directly — the addon
 **MUST NOT** wire them into DWP execution unless the developer explicitly asks.
@@ -181,7 +182,7 @@ execution documentation (the generated `AGENTS.md` reporting section and/or
 |-------|---------|-------|-------------|
 | **Kickoff** | A plan is materialized and approved (`create` Step 5), or its first `execute` turn begins | regular | **SHOULD** |
 | **Significant task** | A task that is independently significant completes — a feature, a bug fix, a major refactor (`execute` Step 5). Intermediate setup tasks are **not** reported. | regular | **MAY** |
-| **Blocked** | The plan halts on a stop condition and `state.json.blocked` is populated (`AGENT_PROTOCOL.md` §7.3, `PLAN_STATE.md` §4.4) — typical of unattended runs | regular, with `blockers` populated | **SHOULD** |
+| **Blocked** | The plan halts on a stop condition and `state.json.blocked` is populated — `state.json.blocker` on a v8 plan (`AGENT_PROTOCOL.md` §7.3, `PLAN_STATE.md` §4.4, `LOOP_ENGINEERING.md` §3) — typical of unattended runs | regular, with `blockers` populated | **SHOULD** |
 | **Completion** | All tasks `[x]`; the plan finishes (`execute` Step 7) | **milestone** | **SHOULD** |
 
 - The **kickoff** report describes *what is being built and why it matters*
@@ -190,7 +191,8 @@ execution documentation (the generated `AGENTS.md` reporting section and/or
 - The **blocked** report is the unattended profile's escalation made human: the
   team sees *what is stuck and what it needs* in the standup channel instead of
   discovering a silent overnight halt. Its content **MUST** come from
-  `state.json.blocked` (`reason`, `needs`).
+  `state.json.blocked` (`reason`, `needs`), or from `state.json.blocker` on a
+  v8 plan (the same `reason` and `needs`, plus its class).
 - A plan **completion** is the only **milestone**; every other event is a
   regular report. A plan **MUST NOT** emit more than one kickoff and one
   completion report.
@@ -204,7 +206,8 @@ The report command shape is
 - When the plan carries the machine-readable state layer (`PLAN_STATE.md`),
   `--json-data` **SHOULD** be derived from `state.json`: `completed` from the
   completed tasks (phrased as outcomes, not task numbers), `in_progress` from
-  the task currently `in_progress`, and `blockers` from `state.json.blocked`.
+  the task currently `in_progress`, and `blockers` from `state.json.blocked`
+  (`state.json.blocker` on a v8 plan).
   The state layer is the single source the payload is projected from — the
   addon **MUST NOT** invent a second progress-tracking mechanism.
 - Without the state layer, the payload is derived from the plan README's
@@ -293,10 +296,10 @@ A repo is **conformant to this addon** when **all** hold (after acceptance):
 - `SKILL.md` (the onboarding hook + flow), `templates/INTEGRATION.md` (reasoning aid)
 - `../README.md` (addon mechanism), [`../../spec/ADDONS.md`](../../spec/ADDONS.md) (concept + pointer)
 - Dailybot skill: [`DailybotHQ/agent-skill`](https://github.com/DailybotHQ/agent-skill)
-  — `SKILL.md` (currently **3.10.3**), `shared/auth.md`, `TRUST.md`,
+  — `SKILL.md` (currently **3.25.2**), `shared/auth.md`, `TRUST.md`,
   `report/SKILL.md`, `report/hooks.md`, `report/triggers.md`
 - Dailybot CLI: [`DailybotHQ/cli`](https://github.com/DailybotHQ/cli), PyPI `dailybot-cli`
-  — minimum **>= 3.7.0**; `docs/AGENT_HOOKS.md` (the `dailybot hook` command group
+  — minimum **>= 3.9.0**; `docs/AGENT_HOOKS.md` (the `dailybot hook` command group
   + report ledger)
 - [`../../spec/PLAN_STATE.md`](../../spec/PLAN_STATE.md) (the state layer the payloads derive from), `../../spec/AGENT_PROTOCOL.md` §7 (unattended profile + stop conditions)
 

@@ -317,6 +317,8 @@ Two safety rails apply to **every** policy, unconditionally. They are non-negoti
 
 **Hardcoded rule.** Not a knob. Not a policy variant. Not conditional.
 
+**v3 (RFC-03):** the rail keys on the *claimed* severity (`is_critical_claim`: `severity == critical` **or** `severity_claimed == critical`). The verifier's severity policy may publish a claimed critical as an annotated `warning`; that changes the label, never the visibility — dedup, the round cap and the criticals-first sort still treat it as critical.
+
 In `scripts/reviewer.py`, the dedup engine (`dedupe_findings_against_prior`) contains the following early-return:
 
 ```python
@@ -366,6 +368,8 @@ IAR: safety net triggered (45.2% new lines exceeds threshold 30%) — forcing fi
 **The interaction.** `collapse-previous: true` (the shipped default) minimizes the reviewer's previous tracking marker on the next run so the PR conversation stays scannable. But that marker is exactly where IAR embeds its state block — so a naive implementation that only reads *visible* markers would see no prior state on every run and treat every review as `first_review`, which would defeat dedup + generation tracking entirely (every consumer on defaults would burn round-1 exhaustive on every run and never converge).
 
 **The rescue.** `_fetch_latest_marker_body` uses a three-tier ordering to find the latest marker that carries state, in priority order:
+
+**v3 aggregate role (RFC-04).** When the review is published by a `mode: aggregate` job, the IAR state is embedded on the tracking comment that carries `<!-- ai-pr-reviewer-aggregate -->` and read back with that scope on the next round — one history per PR. Emit legs never write a marker, but they **read** the aggregate history (`iar_read_scope`), so each leg sees the prior findings, reviews incrementally and reports them resolved / still open in its document; the aggregate merges those claims (`prior_finding_updates`, a regression wins over a resolution) and reconciles them itself — corroboration and the anchor re-read run against the aggregate job's own checkout. On the first aggregated round the runtime collapses surviving per-leg markers (migration) and starts the aggregate history fresh. Refuted fingerprints are dropped from the open set before the state is embedded.
 
 1. **Newest non-minimized marker WITH an `IAR_STATE_TAG_OPEN` block** — the common path when `collapse-previous: false` or the current run is the first review since collapse.
 2. **Newest minimized marker WITH state block** — the collapse-boundary rescue. Under `collapse-previous: true` the last real tracking comment has been minimized, but the state block is still in its body. Reading it here is what makes IAR persistence work on defaults.
@@ -477,6 +481,8 @@ The bit becomes `False` only when NONE of these hold — i.e., the reviewer has 
 
 ### 9.2 Lifetime cost matrix (theoretical — validated by dogfooding)
 
+> **Measured (v3, PLAN_v3_implementation Task 27, 2026-09-24).** The rows below are the pre-v3 model; the measured profile of follow-up rounds is in § 9.2.1.
+
 For a typical PR that would converge in 5 rounds without dedup:
 
 | Round | Baseline (no dedup) | `iterative` | `first-pass-exhaustive` | `round-capped` (N=3) | `critical-gate` |
@@ -490,6 +496,21 @@ For a typical PR that would converge in 5 rounds without dedup:
 | **vs baseline** | 0% | **−44%** | **−34%** | **−60%** | **−10%** |
 
 > **Note:** these numbers are theoretical. Empirically measured values from self-review dogfooding will replace them over time. See [`docs/PERFORMANCE.md`](PERFORMANCE.md) for the current authoritative numbers.
+
+### 9.2.1 Measured follow-up rounds (v3, RFC-06)
+
+Two sources, both stored: the multi-round fixture campaign (`tests/eval/records/campaigns/phase3-incremental`, 4 fixtures × 3 reps × 3 arms, grok CLI, verifier on) and the `review-output/3.0` artifacts of the ensemble rounds on PR #61 (a 654-file PR; the emit legs' run records).
+
+| Round type | Where | Input tokens | Cost | Review turns | Notes |
+|---|---|---|---|---|---|
+| full round | fixtures (one-file repos) | 125 k | $0.105 | 4.2 | the CLI's own context dominates on tiny repos |
+| incremental round 2 | fixtures | 123 k (−2 %) | $0.111 | 4.2 (caps 7–8) | recall 9 / 12 (labels = priors kept open; one moved-anchor fixture missed) |
+| **no-change round** | fixtures | **2 k (−98 %)** | **$0.007 (−93 %)** | **0** | verifier re-read 15 outstanding anchors (12 verified, 3 refuted) |
+| full round | PR #61, grok | 4.16 M | $1.69 | 34 | baseline on the real PR |
+| incremental rounds | PR #61, grok | 0.98 M / 1.02 M / 1.60 M (**−62 … −76 %**); 4.02 M / 4.25 M on two many-file pushes | $0.53 / $0.53 / $0.77; $1.70 / $2.02 | 9–26 | the budget scales with the delta by design |
+| full → incremental | PR #61, Claude Code on Z.ai (glm) | 6.9–7.2 M → 4.39 M (**−37 %**) and 3.37 M (**−52 %**) | $5.0–5.2 → $3.52 / $2.65 | 56–59 → 44 / 30 | |
+
+Reading: the RFC-06 target (−50 % input tokens on 1–3-file deltas) holds on real PR rounds with small deltas and cannot show on one-file fixtures, where the first message is not what costs tokens; the no-change round is a solved case (zero review turns). Records and the verdict: `tests/eval/records/verdicts/phase3-incremental.json` (non-blocking, descriptive on 4 cells).
 
 ### 9.3 Per-round wall-clock breakdown
 
@@ -785,7 +806,7 @@ There is no input to enable it; the `iteration-escape-label` is the per-PR off s
 
 ### 14.2 What the model receives
 
-The `## Full Diff` section is replaced by:
+The `## Patches` section (v3; `## Full Diff` before v3) is replaced by:
 
 1. `## Changes since your last review (<prior> → <head>)` — the actual two-tree delta between those heads, respecting file omissions before applying its own size limit;
 2. `## Other files changed in this PR (unchanged since your last review)` — one line per remaining file;
@@ -807,6 +828,10 @@ The model reports `resolved`, `open` or `regressed` for each prior finding throu
 | `verified` | is honoured only when the runtime can corroborate it: the fingerprint is absent from this round **and** the file changed since the finding was raised (or no longer exists) | the runtime replies (`✅ Resolved in <sha> — verified by the reviewer…`) and resolves the thread, best-effort | the finding stops counting; `resolved_fingerprints` gains it |
 
 Under both policies an edited file and an absent fingerprint are **not** taken as proof on their own: they are the corroboration required *in addition to* the model's verdict, and anything the runtime cannot corroborate stays open and is listed as unverified. `regressed` is model-asserted in both. Outstanding prior findings continue to contribute to the strictness gate even when the model correctly avoids reposting them; an incremental pass retains outstanding fingerprints instead of marking unmentioned findings resolved.
+
+#### 14.4.0 The anchor re-read (v3, RFC-03 § Finding retirement — BC-08)
+
+The corroboration above stays the **necessary** condition. Since v3 retirement also needs a **sufficient** one: the runtime re-reads the finding's anchor at the new head (`verify_anchor_fixed`) and compares the lines around it with the same lines at the head where the finding was raised (`PriorFinding.review_sha`). A corroborated `resolved` claim retires as `verified_fixed` only when those lines changed, or as `file_removed` when the path is gone. A claim whose anchor is **identical** stays open — the footer says `N kept open (anchor unchanged at head)` and the prior-findings ledger lists it as `claimed resolved, anchor unchanged at head` — so a file that changed elsewhere no longer retires a finding whose defect is untouched. When the raising head is not in the checkout (shallow clone, unknown review SHA) the re-read is unavailable and the v2 rule applies, with the reason recorded (`verified_fixed (anchor re-read unavailable …)`). Absence from a later review still never retires; `regressed` stays model-asserted. Retirement reasons are kept on `PriorFindingReconciliation.retired_reasons` and every current finding carries a `lifecycle.state` (`new` / `open` / `regressed`).
 
 #### 14.4.1 The collapsed-thread escape (v2.3.1)
 
@@ -836,11 +861,15 @@ The escape depends on an ordering invariant in `main()`: `gh_collapse_previous_r
 
 The model writes its `Recommendation:` line before the runtime knows the gate outcome, so the two could disagree. Since v2.3.1 `compute_check_gate()` is the single decision point — the review body, the tracking comment's `**Strictness gate:**` line and the process exit code all derive from one call, evaluated **before** the review is posted. Every review body ends with a runtime-written `> **Check status: ✅ passing | 🚫 failing**` block, and a model `Recommendation: approve` is rewritten to `request-changes` when the gate is failing. A review that recommends approval can no longer ship with a red check.
 
-The review summary ends with `Since last review (<prior> → <head>): resolved N · still open M · regressed K · new J` (plus `· policy: verified` when opted in), and the tracking marker annotation carries `mode=incremental`.
+**v3 order.** The verifier and the severity policy run *after* `run_iar_post_llm()` and rebuild `overall_severity` from this round's published findings; the runtime then re-applies the prior-finding escalation (`restore_prior_severity_escalation`, verified-resolved priors excluded) before `compute_check_gate()`, so an empty or info-only follow-up with an open prior critical stays red exactly as in v2.3.1. Refuted findings are removed from the persisted open set (`drop_refuted_from_open_set`) so a false positive never silences a later honest report at the same anchor.
+
+The review summary ends with `Since last review (<prior> → <head>): resolved N · still open M · regressed K · new J` (plus `· policy: verified` when opted in, `· N kept open (anchor unchanged at head)` since v3), and the tracking marker annotation carries `mode=incremental`. Since v3 the posted body is generated by the runtime from the findings array (counts, verification, the findings table, the bounded narrative, the refuted section and a `### Prior findings` ledger with each retirement's reason); the model's summary is the narrative inside it.
 
 ### 14.5 Budget scaling
 
-`effective cap = max(3, ceil(base cap × delta ratio), prior open criticals)` and `max-turns = max(6, ceil(max-turns × delta ratio))`, both capped at the base values; the delta ratio is the new-lines percentage of the generation (floor 10 %). Prior critical findings are always re-listed first, so they can never starve.
+`effective cap = max(3, ceil(base cap × delta ratio), prior open criticals)`, capped at the base value; the delta ratio is the new-lines percentage of the generation (floor 10 %). Prior critical findings are always re-listed first, so they can never starve.
+
+**Turn budget (v3, RFC-06 § Incremental rounds — BC-13):** `turns = clamp(4 + 1.5 × |changed files in the delta| + 1 × |outstanding prior findings|, 4, ceiling)` where the ceiling is the round's full budget (`max-turns`; the risk tier's ceiling once tiers land). Examples: 1–2 files with 3 outstanding → 10 turns; 6 files with 5 outstanding → 18; a delta with **no changed file** is a **verifier-only round**: no review turns at all — the verifier re-reads each outstanding anchor (`budget.turns_used = 0`, `verifier_runs = n` in the run record), the review body is the ledger plus the re-read results, and nothing is retired automatically because no code changed (a refuted anchor is surfaced for the maintainer). Since v3.4.0 the body also says how to clear a finding: re-applying the label without a code change re-runs the same check, so push a fix or resolve the review thread (resolved threads are not loaded as prior findings). The rails are unchanged: the escape label, the 30 % new-lines safety net and a new generation force a full round with the full-round budget.
 
 ### 14.6 Failure semantics
 

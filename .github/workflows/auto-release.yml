@@ -47,8 +47,44 @@ jobs:
           git config user.name "🤖 DailyBot"
           git config user.email "ops@dailybot.com"
 
+      - name: Step 1.5 - 🚦 Eval-gate precondition (RFC-01 / BC-02)
+        # A release is cut only when the newest eval verdict that matches the
+        # candidate (SHA-256 of scripts/reviewer.py + prompts/default.md) is
+        # current (≤ 30 days) and non-blocking. Otherwise the release is
+        # SKIPPED with the reason below — never half-published. Recovery:
+        # docs/RELEASE_RECOVERY.md § "Release skipped by the eval gate".
+        id: eval_gate
+        run: |
+          set -uo pipefail
+          set +e
+          python3 tests/eval/release_gate.py --verdicts tests/eval/records/verdicts \
+               --runtime-sha "$GITHUB_SHA" --runtime scripts/reviewer.py --prompt prompts/default.md | tee gate.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "blocked=false" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ]; then
+            # The gate itself could not run (missing file, unreadable verdict, bug).
+            # That is an infrastructure fault, not "the gate said no": fail loudly
+            # instead of freezing the release line behind a warning nobody reads.
+            echo "::error::Release gate could not run — $(tail -n1 gate.txt). Fix the gate (docs/RELEASE_RECOVERY.md § Release skipped by the eval gate) and re-run."
+            {
+              echo "blocked=true"
+              echo "reason=eval-gate-error"
+            } >> "$GITHUB_OUTPUT"
+            exit 1
+          else
+            reason=$(sed -nE 's/^release-gate: (eval-verdict-[a-z]+) .*/\1/p' gate.txt | head -n1)
+            echo "::warning::Release skipped — ${reason:-eval-verdict-missing}. Run eval-campaign.yml with a baseline for this head, merge its verdict PR, and re-run."
+            {
+              echo "blocked=true"
+              echo "reason=${reason:-eval-verdict-missing}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Step 2 - 📝 Determine version bump from commits
         id: version
+        if: steps.eval_gate.outputs.blocked != 'true'
         run: |
           set -euo pipefail
           # Use the highest SemVer RELEASE tag (vX.Y.Z), NOT
@@ -237,14 +273,18 @@ jobs:
 
           # Pin to the exact tag we just cut instead of letting `update`
           # pick "the newest matching tag". If the tag isn't visible yet
-          # (propagation lag, publish failure), `npx skills add @<tag>`
+          # (propagation lag, publish failure), the pinned `npx skills add`
           # fails loudly here — that's the whole point of the smoke test.
           # A silent "already up to date" from `update` would let a
           # broken release slip through, which is exactly the failure
           # mode the finding on the previous iteration of this step
-          # flagged (PR #25 warning #1). Hard-pinning + `--force` keeps
-          # the outcome deterministic even if the vendored tree is
-          # already at some newer or equal state.
+          # flagged (PR #25 warning #1). Hard-pinning keeps the outcome
+          # deterministic even if the vendored tree is already at some
+          # newer or equal state: skills 1.11.0 overwrites an existing
+          # install by default and rejects `--force` on `add`
+          # (SKILLS_UNKNOWN_OPTION), so the CLI is pinned to that version
+          # and the source is the tree URL, which pins the tag on every
+          # CLI version (`owner/repo@<tag>` is not honoured by all).
           #
           # Two separate `--yes` flags below — they mean different things
           # and both are required in a non-TTY (Actions) environment:
@@ -257,9 +297,10 @@ jobs:
           #     failure — the picker hung, `skills add` never wrote to
           #     `.agents/`, and the sanity check below correctly refused
           #     to commit the stale 1.6.0 snapshot.
-          echo "::group::npx skills add DailybotHQ/ai-diff-reviewer@${NEW_VERSION} --skill ai-diff-reviewer --force -y"
-          npx --yes skills add "DailybotHQ/ai-diff-reviewer@${NEW_VERSION}" \
-            --skill ai-diff-reviewer --force -y
+          SKILL_SOURCE="https://github.com/DailybotHQ/ai-diff-reviewer/tree/${NEW_VERSION}"
+          echo "::group::npx skills@1.11.0 add ${SKILL_SOURCE} --skill ai-diff-reviewer -y"
+          npx --yes skills@1.11.0 add "${SKILL_SOURCE}" \
+            --skill ai-diff-reviewer -y
           echo "::endgroup::"
 
           # Explicit invariant assertion: the vendored SKILL.md's
@@ -280,7 +321,7 @@ jobs:
           fi
           echo "OK: vendored ai-diff-reviewer at ${NEW_VERSION} (verified)"
 
-          # Empty diff after a `--force` add with a matching version
+          # Empty diff after a pinned add with a matching version
           # assertion means the working copy was already at this tag —
           # no commit needed (idempotent), but the smoke test PASSED
           # (the pinned fetch + version check both succeeded).
@@ -296,23 +337,59 @@ jobs:
       - name: Step 4 - 📋 Generate release notes
         id: notes
         if: steps.version.outputs.skip == 'false'
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+          PREV: ${{ steps.version.outputs.previous_tag }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          PREV="${{ steps.version.outputs.previous_tag }}"
-          NOTES=$(git log "${PREV}..${{ steps.version.outputs.new_version }}" --pretty=format:"- %s (%h)" 2>/dev/null || echo "")
+          # Release notes come from the tag's CHANGELOG section (stamped in
+          # Step 2.5); the commit list is the fallback when it has none.
+          git show "${NEW_VERSION}:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          if ! NOTES=$(python3 .github/scripts/changelog_section.py --version "$NEW_VERSION" "$RUNNER_TEMP/CHANGELOG.md"); then
+            NOTES=$(git log "${PREV}..${NEW_VERSION}" --pretty=format:"- %s (%h)" 2>/dev/null || echo "")
+          fi
           {
             echo "notes<<RELEASE_NOTES_EOF"
             echo "$NOTES"
             echo ""
-            echo "**Full changelog:** [\`${PREV}...${{ steps.version.outputs.new_version }}\`](https://github.com/${{ github.repository }}/compare/${PREV}...${{ steps.version.outputs.new_version }})"
+            echo "**Full changelog:** [\`${PREV}...${NEW_VERSION}\`](https://github.com/${REPO}/compare/${PREV}...${NEW_VERSION})"
+            echo ""
+            echo "Verify downloads with \`sha256sum -c SHA256SUMS\`."
             echo "RELEASE_NOTES_EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Step 4.5 - 📦 Build release archives and SHA256SUMS
+        id: assets
+        if: steps.version.outputs.skip == 'false'
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          # Source archives of the tagged tree plus a checksum manifest, so
+          # consumers can verify what they vendor or audit (public repository
+          # standard, S4). Built from the annotated tag, not the work tree.
+          OUT="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT"
+          NAME="ai-diff-reviewer-${NEW_VERSION}"
+          git archive --format=tar.gz --prefix="${NAME}/" -o "$OUT/${NAME}.tar.gz" "$NEW_VERSION"
+          git archive --format=zip --prefix="${NAME}/" -o "$OUT/${NAME}.zip" "$NEW_VERSION"
+          (cd "$OUT" && sha256sum "${NAME}.tar.gz" "${NAME}.zip" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo "dir=$OUT" >> "$GITHUB_OUTPUT"
+
       - name: Step 5 - 🚀 Create GitHub Release
         if: steps.version.outputs.skip == 'false'
-        uses: softprops/action-gh-release@v3
+        # Third-party action pinned to a commit SHA (it publishes the
+        # consumer-verifiable assets); Dependabot bumps the SHA + comment.
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.version.outputs.new_version }}
           name: ${{ steps.version.outputs.new_version }}
           body: ${{ steps.notes.outputs.notes }}
+          prerelease: ${{ contains(steps.version.outputs.new_version, '-') }}
+          files: |
+            ${{ steps.assets.outputs.dir }}/*.tar.gz
+            ${{ steps.assets.outputs.dir }}/*.zip
+            ${{ steps.assets.outputs.dir }}/SHA256SUMS
+          fail_on_unmatched_files: true
           token: ${{ secrets.AUTOMATION_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}

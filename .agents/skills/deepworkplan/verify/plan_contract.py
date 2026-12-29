@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Offline plan invariants; read-only, Python standard library only.
 
-Two eras share this one implementation (DWP_SPECIFICATION.md §6.5):
+v6 and v7 plans (a v6/v7 manifest, or a contract.json / contracts/ chain) are
+judged against their own records — contract, journal, approval and the
+derived snapshot — through the shared ledger readers (records(), below);
+nothing is written and nothing is repaired. Plans of the v5 generation and
+older follow the two eras this module was written for (DWP_SPECIFICATION.md
+§6.5):
 
   * current — state.json declares the v2 or v5 schema (the v5 URLs are
     generation snapshots of the v2 shape). The full modern contract applies:
@@ -29,11 +34,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 sys.dont_write_bytecode = True
 from state_contract import gate_findings, shape_errors, derive_status
 
-# The newest DWP spec this checker implements; keep in sync with conformance.sh
-# SUPPORTED_SPEC and DWP_SPECIFICATION.md "Version".
+# The v5 path validates the retained v5 plan shape; v6/v7 plans are routed
+# to records() and never judged by the v5 rules.
 SUPPORTED_SPEC = '5.0.0'
+MANIFEST_V6 = 'https://deepworkplan.com/schema/plan-manifest/v6.json'
+MANIFEST_V7 = 'https://deepworkplan.com/schema/plan-manifest/v7.json'
+RECORD_GENERATIONS = {MANIFEST_V6: 'v6', MANIFEST_V7: 'v7'}
+# The snapshot URL follows the live contract's generation: v6/v7 plans
+# project into plan-snapshot/v6, v8 plans into plan-snapshot/v8
+# (spec/LOOP_ENGINEERING.md section 3), so the state check compares against
+# the ledger's own projection, not a constant.
 # The standard's released series: 2.x and 4.x are historical (plans authored
-# before each jump stay valid, §6.5), 5.x is current. There is no 3.x standard
+# before each jump stay valid, §6.5), 5.x is this checker's ceiling. There is no 3.x standard
 # — the v3 launch was a product release, not a standard bump.
 SPEC_SERIES = (2, 4, 5)
 STATE_V2 = 'https://deepworkplan.com/schema/plan-state/v2.json'
@@ -201,11 +213,35 @@ def check(plan, is_git=True, state_override=None, allow_finalizing=False):
                 report.bad(f'{label}.json parses: {exc}')
     if report.failed:
         return report
+    # v6/v7 plans are judged by their own records, never by the v5 rules: a
+    # v6/v7 manifest, or a contract without any manifest (an interrupted
+    # materialization, which records() names).
+    manifest_url = documents.get('manifest', {}).get('schema')
+    if manifest_url in RECORD_GENERATIONS or (
+            'manifest' not in documents and ((plan / 'contract.json').exists()
+                                             or (plan / 'contracts').is_dir())):
+        if state_override is not None:
+            # D2-10: the v5 finalization (a v5 state candidate) never runs on
+            # a v6/v7 plan — the refusal names the contract pointer and sends
+            # the caller to the v6 flow, never to a silent generation change.
+            pointer = documents.get('manifest', {}).get('contract', {}).get('id', '?')
+            report.bad(f'this plan is {RECORD_GENERATIONS.get(manifest_url, "v6")} (manifest points at '
+                       f'contract.json {pointer!r}) — the v5 runner does not execute v6 plans; open it '
+                       'with the v6 flow (execute Step 2.0). v6 plans are never migrated back; a v5 plan '
+                       'is migrated forward only through shared/migrate_v6.py')
+            return report
+        records(plan, documents, report)
+        return report
     for label, doc in documents.items():
         url = doc.get('schema')
         known = [f'https://deepworkplan.com/schema/plan-{label}/v{v}.json' for v in (1, 2, 5)]
         if url is not None and url not in known:
-            report.bad(f'unknown {label} schema URL {url!r} — upgrade the installed skill')
+            if (plan / 'contract.json').exists() or (plan / 'contracts').is_dir():
+                report.bad(f'{label}.json is {url!r} but the folder carries a v6 contract.json — '
+                           'a torn pair this checker refuses to guess about; resolve the folder by hand '
+                           '(shared/migrate_v6.py rollback if a migration was interrupted)')
+            else:
+                report.bad(f'unknown {label} schema URL {url!r} — upgrade the installed skill')
     if report.failed:
         return report
     if state_override is not None:
@@ -216,6 +252,110 @@ def check(plan, is_git=True, state_override=None, allow_finalizing=False):
     else:
         legacy(plan, state, manifest, is_git, report)
     return report
+
+
+# ------------------------------------------------------------- v6/v7 records
+def records(plan, documents, report):
+    """A v6/v7 plan judged against its own records, read-only.
+
+    The contract (every revision of its chain) validates, the manifest pairs
+    with the contract's generation and points into its chain, the journal is
+    untorn and valid under that contract, an approval cites the live contract
+    id, and state.json — a derived projection — agrees with the journal.
+    Completion is derived from gate evidence, never declared.
+    """
+    import contract_v6
+    import ledger
+    manifest = documents.get('manifest')
+    if manifest is None:
+        return report.bad('contract without manifest.json — an interrupted materialization; '
+                          're-run ledger.py materialize to resume it')
+    generation = RECORD_GENERATIONS[manifest.get('schema')]
+    try:
+        rec = ledger.PlanRecords(str(plan))
+    except ledger.LedgerError as exc:
+        return report.bad(f'contract: {exc}')
+    found = contract_v6.contract_generation(rec.contract)
+    # A v8 contract lives in the v7 manifest line (spec/LOOP_ENGINEERING.md
+    # section 5): v8 changes the contract, journal and snapshot generations,
+    # never the manifest shape. The journal check below holds every event to
+    # the live contract's generation (a v8 plan's events carry
+    # journal-event/v8; a mixed journal is refused).
+    if not report.verdict(found == generation or (generation, found) == ('v7', 'v8'),
+                          f'{generation} manifest pairs with a {generation} contract',
+                          f'manifest.json is {generation} but the live contract is {found} — a '
+                          'torn pair this checker refuses to guess about; resolve the folder by hand'):
+        return None
+    chain = []
+    if (plan / 'contracts').is_dir():
+        for path in sorted((plan / 'contracts').glob('*.json')):
+            doc = json.loads(path.read_text())
+            revision = doc.get('revision')
+            chain.append((revision if type(revision) is int else 0, path.name, doc))
+        chain.sort(key=lambda item: item[0])
+    else:
+        chain.append((1, 'contract.json', json.loads((plan / 'contract.json').read_text())))
+    problems, parents = [], {}
+    for _revision, name, doc in chain:
+        problems += [f'{name}: {err}' for err in contract_v6.contract_errors(doc, parents=dict(parents))]
+        parents[contract_v6.compute_contract_id(doc)] = doc
+    if not report.extend(problems, f'contract valid ({generation}, revision '
+                         f'{rec.contract.get("revision", 1)}; {len(chain)} revision(s) checked)'):
+        return None
+    warnings = []
+    for finding in (contract_v6.closure_errors(rec.contract, warnings) + warnings
+                    + contract_v6.gate_command_errors(rec.contract)):
+        report.note(finding)
+    pointer = (manifest.get('contract') or {}).get('id')
+    report.verdict(pointer in parents,
+                   'manifest points at a contract of this plan',
+                   f'manifest contract id {str(pointer)[:12]!r} is no revision of this plan\'s '
+                   'contract — a torn pair; resolve the folder by hand')
+    report.verdict(manifest.get('plan') == plan.name == rec.contract.get('plan'),
+                   'plan identity matches its directory',
+                   'plan identity disagrees with its directory (manifest, contract and folder '
+                   'must name the same plan)')
+    events, torn, _framing = rec.read_journal()
+    if torn is not None:
+        return report.bad(f'journal has a torn tail at byte {torn[0]} ({torn[1]}) — the next '
+                          'ledger write repairs it; run ledger.py project, then verify again')
+    try:
+        events = rec.archived_events() + events
+    except ledger.LedgerError as exc:
+        return report.bad(str(exc))
+    if not report.extend([f'journal: {err}' for err in contract_v6.journal_errors(events, rec.contract)],
+                         f'journal valid ({len(events)} events)'):
+        return None
+    report.verdict(any(e.get('type') == 'approval' and e.get('contract_id') == rec.contract_id
+                       for e in events),
+                   'an approval cites the live contract id',
+                   f'no approval cites the live contract id {rec.contract_id[:12]} — an unapproved '
+                   'contract cannot execute (amend with a fresh approval)')
+    snapshot = ledger.read_only_snapshot(rec)
+    state = documents.get('state')
+    if state is None:
+        report.note('no state.json yet — run ledger.py project (the snapshot is derived)')
+    elif state.get('schema') != snapshot['schema']:
+        report.bad(f'state.json is {state.get("schema")!r}, not the derived plan snapshot '
+                   f'({snapshot["schema"]}) — regenerate it with ledger.py project, never by hand')
+    elif (plan / 'state.json').read_bytes() == ledger.snapshot_bytes(snapshot).encode('utf-8'):
+        report.ok('state.json agrees with the journal (byte-identical projection)')
+    else:
+        report.note('state.json is stale against the journal — regenerate it with ledger.py '
+                    'project (derived, never hand-edited)')
+    tasks = snapshot['tasks']
+    done = sum(t['status'] == 'completed' for t in tasks)
+    report.ok(f'{done}/{len(tasks)} tasks completed (derived from gate evidence)')
+    blocker = snapshot.get('blocker')
+    if isinstance(blocker, dict):
+        report.note(f'blocked: {blocker.get("task")} ({blocker.get("class")}, resolver '
+                    f'{blocker.get("resolver") or "human"}) needs: {blocker.get("needs")}')
+    if tasks and 'final review' not in str(tasks[-1].get('title') or '').lower():
+        report.note('the last contract task is not the Final Review (DWP_SPECIFICATION §6.1)')
+    if tasks and done == len(tasks):
+        report.extend(security_findings(plan),
+                      'completed plan SECURITY_REVIEW.md has no unresolved critical finding')
+    return None
 
 
 # ------------------------------------------------------------------- current
@@ -268,7 +408,7 @@ def current(plan, state, manifest, report):
                    f'({SUPPORTED_SPEC}) — upgrade the installed skill before executing it')
     elif version(standard)[0] not in SPEC_SERIES:
         report.bad(f'plan declares DWP spec {standard}, which is not a DWP standard (the series '
-                   f'are 2.x and 4.x historical and 5.x current; there is no 3.x) — correct the '
+                   f'are 2.x and 4.x historical and 5.x supported here; there is no 3.x) — correct the '
                    f'Standard line (PLAN_STATE.md §6.1)')
     else:
         report.ok(f'plan standard: DWP spec {standard}'
@@ -474,7 +614,7 @@ def legacy(plan, state, manifest, is_git, report):
                    f'({SUPPORTED_SPEC}) — upgrade the installed skill before executing it')
     elif version(standard)[0] not in SPEC_SERIES:
         report.bad(f'plan declares DWP spec {standard}, which is not a DWP standard (the series '
-                   f'are 2.x and 4.x historical and 5.x current; there is no 3.x) — correct the '
+                   f'are 2.x and 4.x historical and 5.x supported here; there is no 3.x) — correct the '
                    f'Standard line (PLAN_STATE.md §6.1)')
     else:
         report.ok(f'plan standard: DWP spec {standard}'

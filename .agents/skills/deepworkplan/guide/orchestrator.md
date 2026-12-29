@@ -27,7 +27,7 @@
 1. Verify readiness for the recorded mode (§13.10): runtime-dependent predecessors must be executed with outputs present; contract-parallel work requires the frozen shared contract and sibling plans.
 2. Emit a **ready-to-use hand-off prompt** to the user (or to a separate automated agent session running inside `repositories/{repo_name}/`). The prompt is a single copy-pasteable block that tells the target agent what plan to execute and what predecessor reports to read.
 3. **Stop.** Do not `cd` into the target repo with write or execution intent. Do not edit target-repo files. Do not run the child DWP's tasks inline. Do not commit in the target repo.
-4. **Wait** for the user to confirm the child DWP is complete (`DONE: ...` naming the declared artifact paths).
+4. **Wait** for the user to confirm the child DWP is complete (`DONE: ...` naming the declared artifact paths) — or, when the child runs as an authorized lane ([`orchestration-at-scale.md`](orchestration-at-scale.md) §16), for that lane's done report through herdr-peers, which counts as the same confirmation. Either way, step 5's read-only verification decides; wherever this section waits for a user's `DONE`, an authorized lane's report stands in for it.
 5. Verify from Core Hub (read-only) that the child plan reports `completed` and its declared artifacts exist, then register outputs in the orchestrator manifest and mark this task `[x]`.
 
 **What the orchestrator agent MUST NOT do:**
@@ -39,7 +39,23 @@
 
 > **Exception (very narrow).** The `create_child_dwp` tasks DO require the orchestrator to navigate into the target repo to author the plan files. This is read-AGENTS.md-and-write-plan-files only — NOT executing the child plan's own tasks. Once the plan files are in place, the orchestrator returns to the saved absolute hub root and never re-enters the target repo except to *verify* that the child completed and its declared artifacts exist. Integration checkpoint tasks (read-only cross-references across plan READMEs) are also fine from Core Hub.
 
+> **Not the same thing: delegating the plan's own tasks (v7).** The rule
+> above forbids proxying a **child plan's** tasks; it is unchanged. A v7
+> plan — orchestrator or individual — MAY delegate one of **its own**
+> `parallel_safe` tasks to a delegate (`../execute/delegation.md`,
+> `../spec/V7_CONTRACT.md`) when its contract grants `agent_delegation`
+> and a transport addon is enabled and detected. That delegate works in
+> this plan's repository and worktree, is recorded in this plan's journal,
+> and its result is asserted until this plan's own gate observes it. It is
+> never a way to execute a child DWP: an orchestrator's
+> `execute_child_dwp` tasks remain hand-offs.
+
 See also the hand-off task template: `example_prompts/ORCHESTRATOR_TASK_TEMPLATE_execute_child_dwp.md`.
+
+> **At scale.** When the separate sessions are many agents — lanes in Herdr
+> panes on the host, in containers or on other machines, each on an account
+> chosen by headroom and coordinated with the lead through herdr-peers —
+> read [`orchestration-at-scale.md`](orchestration-at-scale.md) §16.
 
 ### 13.1. What Are Orchestrator Plans?
 
@@ -47,7 +63,7 @@ Orchestrator plans are a special type of Core Hub DWP plan whose tasks **create 
 
 Instead of a single Core Hub plan that tries to implement everything across repos, an orchestrator plan:
 
-1. **Creates independent DWP plans** inside each affected sub-repository (e.g., `repositories/api-services/`, `repositories/web-app/`)
+1. **Creates independent DWP plans** inside each affected sub-repository (e.g., `repositories/api/`, `repositories/web-app/`)
 2. **Reads each repo's AGENTS.md and DWP guide** to generate contextually-correct child plans that follow that repo's own rules, validation commands, and conventions
 3. **Tracks child plan creation and execution status** from the orchestrator README
 4. **Supports independent execution** — each repo's agent can execute its child DWP autonomously
@@ -86,9 +102,9 @@ An orchestrator plan's README includes a **Child DWP Plans** section that tracks
 
 | # | Repository | Child Plan | Status | Depends On |
 |---|-----------|-----------|--------|-----------|
-| 1 | api-services | PLAN_{feature}_api | [ ] Created / [ ] Executed | — |
-| 2 | web-app | PLAN_{feature}_web | [ ] Created / [ ] Executed | Child #1 |
-| 3 | chatbot-functions | PLAN_{feature}_chatbot | [ ] Created / [ ] Executed | Child #1 |
+| 1 | api | pending: {feature}_api | [ ] Created / [ ] Executed | — |
+| 2 | web-app | pending: {feature}_web | [ ] Created / [ ] Executed | Child #1 |
+| 3 | functions | pending: {feature}_chatbot | [ ] Created / [ ] Executed | Child #1 |
 
 ### Execution Mode (pick one — see §13.6 for the selection algorithm)
 - [ ] **Contract-Parallel** (recommended default): children share a frozen design contract (from orchestrator design tasks) but don't need each other's runtime code; hand off concurrently, register `DONE`s as they arrive.
@@ -96,9 +112,13 @@ An orchestrator plan's README includes a **Child DWP Plans** section that tracks
 - [ ] **Sequential Runtime-Dependent**: one child's runtime code is required at BUILD time by another; hand off one at a time in dependency order (formerly labeled "Sequential with Output Handoff" — keep this label only for plans that truly need the predecessor's produced artifacts during implementation).
 
 ### Dependency Rules
-- Child #2 (web-app) depends on Child #1 (api-services) — API endpoints must exist before web views
-- Child #3 (chatbot-functions) depends on Child #1 (api-services) — API must be ready
+- Child #2 (web-app) depends on Child #1 (api) — API endpoints must exist before web views
+- Child #3 (functions) depends on Child #1 (api) — API must be ready
 ```
+
+Replace each `pending` slug with the child plan's allocated full basename
+(`PLAN_001_<slug>`, etc.) when that child is created. Each repository has its
+own counter; parent and child IDs do not need to match.
 
 **Status tracking:**
 - `[ ] Created` → child DWP plan has been generated in the sub-repo
@@ -203,9 +223,10 @@ If the target repo does NOT have the DeepWorkPlan skill installed:
 
 #### Step 4: Create the child DWP plan
 
-Create the plan at:
+Allocate the child plan in the target repository with `shared/plan_paths.py`
+and create it at the returned path:
 ```
-repositories/{repo_name}/.dwp/plans/PLAN_{feature}_{repo_short}/
+repositories/{repo_name}/.dwp/plans/{CHILD_PLAN_NAME}/
 ```
 
 Create all required files:
@@ -216,7 +237,7 @@ Create all required files:
   - Global Guidelines (from the repo's AGENTS.md)
   - Task List with `[ ]` checkboxes
   - Execution Rules
-  - Parent plan reference: `> This is a child DWP created by orchestrator plan PLAN_{parent_name} in the Core Hub.`
+  - Parent plan reference: `> This is a child DWP created by orchestrator plan {PARENT_PLAN_NAME} in the Core Hub.`
 
 - **Task files** — `N.task_{title}.md` for each task, using:
   - The target repo's validation commands (NOT the Core Hub's)
@@ -350,9 +371,9 @@ Typical dependency order:
   Data Layer (API/DB) → Service Layer (Chatbot/Gateway) → Presentation (Web App)
 
 Example:
-  api-services (models, endpoints) → web-app (views consuming endpoints)
-  api-services (models, endpoints) → chatbot-functions (handlers calling API)
-  api-services (models, endpoints) → discord-gateway (commands using API)
+  api (models, endpoints) → web-app (views consuming endpoints)
+  api (models, endpoints) → functions (handlers calling API)
+  api (models, endpoints) → gateway (commands using API)
 ```
 
 **Declaring dependencies:**
@@ -384,7 +405,7 @@ The manifest solves this by providing a single file that child DWPs reference fo
 Create `ORCHESTRATOR_MANIFEST.md` in the parent plan folder:
 
 ```text
-PLAN_{feature}/
+{PARENT_PLAN_NAME}/
 ├── README.md
 ├── ORCHESTRATOR_MANIFEST.md   ← Cross-repo context manifest
 ├── PROMPTS.md
@@ -396,7 +417,7 @@ PLAN_{feature}/
 #### Manifest Template
 
 ```markdown
-# Orchestrator Context Manifest: PLAN_{feature}
+# Orchestrator Context Manifest: {PARENT_PLAN_NAME}
 
 > This manifest provides cross-repo context for all child DWP plans.
 > It is created during orchestrator plan generation and updated during execution.
@@ -418,8 +439,8 @@ PLAN_{feature}/
 
 | # | Repository | Child Plan | Role | Status |
 |---|-----------|-----------|------|--------|
-| 1 | {repo1} | PLAN_{feature}_{repo1_short} | {role} | pending |
-| 2 | {repo2} | PLAN_{feature}_{repo2_short} | {role} | pending |
+| 1 | {repo1} | {CHILD_PLAN_NAME_1} | {role} | pending |
+| 2 | {repo2} | {CHILD_PLAN_NAME_2} | {role} | pending |
 
 ## 3. Dependency Graph
 
@@ -437,8 +458,8 @@ PLAN_{feature}/
 
 | Child Plan | Expected Outputs | Description |
 |-----------|-----------------|-------------|
-| PLAN_{feature}_{repo1_short} | `analysis_results/*` (name the exact files) | API endpoints, data models |
-| PLAN_{feature}_{repo2_short} | `analysis_results/*` (name the exact files) | UI components, integration |
+| {CHILD_PLAN_NAME_1} | `analysis_results/*` (name the exact files) | API endpoints, data models |
+| {CHILD_PLAN_NAME_2} | `analysis_results/*` (name the exact files) | UI components, integration |
 
 > **Name real files, not a report.** The Executive Report is **optional** under
 > DWP 2.3.0 — it is offered once at completion and generated only on request, so
@@ -452,15 +473,15 @@ PLAN_{feature}/
 
 | Child Plan | Required Inputs | Source |
 |-----------|----------------|--------|
-| PLAN_{feature}_{repo1_short} | (none — first in chain) | — |
-| PLAN_{feature}_{repo2_short} | Predecessor's declared output artifacts | PLAN_{feature}_{repo1_short} |
+| {CHILD_PLAN_NAME_1} | (none — first in chain) | — |
+| {CHILD_PLAN_NAME_2} | Predecessor's declared output artifacts | {CHILD_PLAN_NAME_1} |
 
 ## 5. Execution State (Updated During Execution)
 
 | # | Child Plan | Created | Executed | Declared Outputs Present | Key Outputs |
 |---|-----------|---------|----------|--------------------------|-------------|
-| 1 | PLAN_{feature}_{repo1_short} | [ ] | [ ] | — | — |
-| 2 | PLAN_{feature}_{repo2_short} | [ ] | [ ] | — | — |
+| 1 | {CHILD_PLAN_NAME_1} | [ ] | [ ] | — | — |
+| 2 | {CHILD_PLAN_NAME_2} | [ ] | [ ] | — | — |
 
 ### Completed Output References
 <!-- Updated after each child DWP completes execution -->
@@ -507,13 +528,13 @@ After a child DWP completes execution, its outputs are registered in the manifes
 
 | # | Child Plan | Created | Executed | Declared Outputs Present | Key Outputs |
 |---|-----------|---------|----------|--------------------------|-------------|
-| 1 | PLAN_feature_api | [x] | [x] | Available | API endpoints, data models |
-| 2 | PLAN_feature_web | [x] | [ ] | — | — |
+| 1 | PLAN_001_feature_api | [x] | [x] | Available | API endpoints, data models |
+| 2 | PLAN_001_feature_web | [x] | [ ] | — | — |
 
 ### Completed Output References
 
-#### Child #1: PLAN_feature_api (api-services)
-- **Declared outputs:** `repositories/api-services/.dwp/plans/PLAN_feature_api/analysis_results/API_CONTRACT.md`
+#### Child #1: PLAN_001_feature_api (api)
+- **Declared outputs:** `repositories/api/.dwp/plans/PLAN_001_feature_api/analysis_results/API_CONTRACT.md`
 - **Completion evidence:** that plan's `state.json` (`status: completed`) and its
   Final Review task log.
 - **Key outputs:**
@@ -568,7 +589,7 @@ When a child DWP has predecessors, its README must include a clear blocking noti
 
 | Predecessor | Status | Declared Output Path |
 |-------------|--------|----------------------|
-| PLAN_{feature}_{predecessor_short} | [ ] Ready | `repositories/{repo}/.dwp/plans/PLAN_{feature}_{predecessor_short}/analysis_results/{declared_artifact}` |
+| {PREDECESSOR_PLAN_NAME} | [ ] Ready | `repositories/{repo}/.dwp/plans/{PREDECESSOR_PLAN_NAME}/analysis_results/{declared_artifact}` |
 
 **Before starting execution:**
 1. Verify the predecessor plan is complete — its `state.json` reads `status: completed` — and that each declared output artifact above exists
@@ -612,10 +633,10 @@ This is the recommended mode when child DWPs have data dependencies. **Remember 
 ```markdown
 ## Task List
 - [ ] Task 1: Design API contract (direct task)
-- [ ] Task 2: Create child DWP for api-services (create_child_dwp)
+- [ ] Task 2: Create child DWP for api (create_child_dwp)
 - [ ] Task 3: Create child DWP for web-app (create_child_dwp)
 - [ ] Task 4: Integration checkpoint
-- [ ] Task 5: Execute child DWP for api-services (execute_child_dwp)
+- [ ] Task 5: Execute child DWP for api (execute_child_dwp)
 - [ ] Task 6: Execute child DWP for web-app (execute_child_dwp)
 - [ ] Task 7: Final Review
 ```
@@ -626,14 +647,14 @@ For complex dependency graphs where some children can run in parallel:
 
 ```text
 Dependency graph:
-  api-services ──→ web-app
-  api-services ──→ chatbot-functions
-  (web-app and chatbot-functions are independent of each other)
+  api ──→ web-app
+  api ──→ functions
+  (web-app and functions are independent of each other)
 
 Execution:
 1. Create ALL child DWPs
-2. Execute api-services child DWP → register outputs
-3. Execute web-app AND chatbot-functions (both depend only on api-services)
+2. Execute api child DWP → register outputs
+3. Execute web-app AND functions (both depend only on api)
 4. Register all outputs
 ```
 

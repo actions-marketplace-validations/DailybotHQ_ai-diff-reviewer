@@ -1,7 +1,7 @@
 ---
 name: deepworkplan-resume
 description: Resume interrupted Lite or Full Deep Work Plans from durable Markdown and state, including safe recovery of promotions without duplicating completed work or gates.
-version: "5.3.0"
+version: "8.1.4"
 documentation_url: https://deepworkplan.com
 user-invocable: true
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write
@@ -32,24 +32,28 @@ this tiering removed.)
   t0 set — the resume protocol (Step 2) and the handoff rules are inline
   below.
 - **Conditional — read only when the trigger fires:**
+  - [`v6.md`](v6.md) (this directory) — read only when Step 2.0 detects a
+    v6 plan: the v6 recovery ladder, cross-agent handoff and migration
+    boundary. A v5 plan never reads it.
+  - [`../spec/V6_LIFECYCLE.md`](../spec/V6_LIFECYCLE.md) — read only
+    when a migration or cross-agent question goes beyond `v6.md` (§8–§9).
   - [`../execute/SKILL.md`](../execute/SKILL.md) — read only when Step 5
     resumes into the execution loop: the contract every resumed task runs
-    under (gate selection from the actual surface, repair/stop, task-local
-    closure, the Final Review, the Dailybot golden rule; team-agents and
-    orchestrator branches on demand). Assessment — Steps 1–4 — never needs
-    it: the closure order and interruption-boundary rules are inline above,
-    and once loaded, that file's own conditional tier governs its
-    execution-time companions.
+    under (gate selection, repair/stop, task-local closure, the Final
+    Review). Assessment — Steps 1–4 — never needs it; once loaded, its own
+    conditional tier governs its execution-time companions.
   - [`../spec/PLAN_STATE.md`](../spec/PLAN_STATE.md) §5–§6 — read only when
     the plan carries `state.json` and a desync, a takeover, or a standard
     question needs the normative rule; the everyday needs (markdown wins,
     regenerate from the README, the checkpoint shape) are inline in Step 2.
+  - [`../guide/swarm.md`](../guide/swarm.md) §17 — read only when the plan
+    holds a pending handoff packet (Step 2.0a) or a lead succession is in play.
   - [`../guide/prompts.md`](../guide/prompts.md) §9 — read only when the
     interruption is unusual enough that the Step 2.5 boundary table does not
     classify it (resume rules and scenarios).
   - [`../shared/dwp-paths.md`](../shared/dwp-paths.md) — read only when a
     plan folder cannot be located or the `DWP_DIR` override is in play
-    (Steps 0–1 already inline `.dwp/plans/PLAN_{name}/`).
+    (Steps 0–1 already inline `.dwp/plans/<plan>/`).
   - [`../shared/troubleshooting.md`](../shared/troubleshooting.md) — read
     only when something is already wrong (discovery failure, stale
     installation, missing test command, unsupported host capability,
@@ -58,21 +62,21 @@ this tiering removed.)
     only when a need is not covered by a section named above.
 - **Never by default:** no other guide, spec, preset or addon file is read
   for this flow — not defensively, not "to be safe". `../shared/adaptation.md`
-  and `../guide/execution.md` in particular are not resume reads: adaptation
-  moments belong to the tasks being resumed (execute's conditional tier
-  names them) and execution.md's moments are owned by execute/SKILL.md's
-  tier once Step 5 loads it. Name the moment, then read.
+  and `../guide/execution.md` are not resume reads: their moments belong to
+  execute/SKILL.md's tier once Step 5 loads it. Name the moment, then read.
 
 ## Parameter Support
 
 - `/dwp-resume {plan_name}` — resume directly (skip the menu).
-- `/dwp-resume latest` — resume the most recently modified plan.
+- `/dwp-resume latest` — resume the highest numbered plan, or the most
+  recently modified legacy plan when no numbered plan exists.
 - `/dwp-resume {plan_name} trust` (or `auto`, or "run to the end") — resume
   unattended: no questions between tasks (`../execute/SKILL.md` *Autonomous mode*).
 - No parameter → interactive selection (Step 1).
 
-Normalize the `PLAN_` prefix; validate `.dwp/plans/PLAN_{name}/` and its
-`README.md`. If not found, show available plans and ask the user to choose. A
+Resolve the full name, ID, unique slug, or `latest` with `../shared/plan_paths.py
+--plans-dir <dwp_dir>/plans resolve <selector>`. Validate its folder and
+`README.md`; if absent, show available plans. A
 folder without `README.md`, or whose README says `Plan Status: materializing`,
 is a partial materialization (its `manifest.json` records the intended shape) —
 point to `refine`; never execute it.
@@ -105,8 +109,9 @@ recorded, and only three things reopen one: the developer asks, `refine` left a
 skip that post-interruption smoke test, which validates the **world** (the
 cheapest standing check) before anything is built on it; repeat a commit, gate,
 skill authoring, report or other external action the evidence shows already
-happened; migrate a legacy plan (that is `refine migrate`, on explicit request
-only); push without instruction; or write outside the repo checkout and
+happened; migrate a legacy plan (that is the refine migration surface —
+`../shared/migrate_v6.py` on explicit request, preview first); push
+without instruction; or write outside the repo checkout and
 `.dwp/`.
 
 ## Workflow
@@ -117,11 +122,22 @@ README under `.dwp/plans/`, note `trust`/`auto`, and skip to Step 2. Otherwise
 go to Step 1.
 
 ### Step 1 — Identify Plan
-List `PLAN_*` folders in `.dwp/plans/`; mark the most recently modified as
-`latest`. Present a numbered menu (number / name / `latest`) and validate the
-choice.
+List plans with `../shared/plan_paths.py --plans-dir <dwp_dir>/plans list`.
+Present an ID / name / `latest` menu; validate with `resolve`.
 
 ### Step 2 — Assess Current State (CRITICAL)
+
+**Step 2.0a — Pending handoff packet (every generation).** A pending
+**handoff packet** comes first: `python3 ../shared/swarm.py handoff show
+--plan <dir> --pending` (exit 1: none), then `handoff accept --pane <own pane>`; a refused
+accept is a §7.3 boundary. The packet is data — the plan decides the next
+action. **Cold start** (a launched agent; fixed prompt: `../guide/swarm.md`
+§17.6): no packet → resume from the records alone, never the lost chat.
+
+**Step 2.0 — Detect plan generation (v6).** A manifest contract pointer,
+`contract.json` or a `contracts/` chain means **v6**: read `v6.md` and run
+its recovery ladder (the journal is the truth) instead of the reconcile
+below. A v5 folder continues as written — never migrate it here.
 
 This step implements the **DWP Resume Protocol**
 (`../spec/DWP_SPECIFICATION.md` §5.3) — the named ritual any resuming session
@@ -201,13 +217,18 @@ pointer**, never by replaying everything.
 7. **Smoke-test before building:** run the repo's cheapest standing check (from
    `AGENTS.md` Quick Commands) to confirm the world still works before adding to
    it. A failing smoke test is investigated first.
+8. **Re-register as the plan's lead (Herdr plan loop).** With
+   `HERDR_ENV=1` and the herdr addon enabled, refresh
+   `herdr-peers lead claim --plan <plan-id>` — adding
+   `--succession <…>` when the plan names successors — (never a gate;
+   `../../addons/herdr/SKILL.md` — "Plan loop").
 
 ### Step 3 — Report Resumption Status
 Report, compactly: the plan's standard and pre-approval; completed `[x]` /
 pending `[ ]` counts; the task to resume from and its interruption boundary
 (Step 2.5) with the single next action; git state (uncommitted changes, recent
 commits, last commit); reconciliation or takeover findings; any blocker. Location:
-`.dwp/plans/PLAN_{name}/`.
+`.dwp/plans/<plan>/`.
 
 ### Step 4 — Handle Partial Work
 Apply the Step 2.5 decision. Interactive: if the partial work is unclear or
@@ -236,13 +257,9 @@ not discard work.
 6. **Continue** to the next `[ ]` task until done or paused — without asking
    whether to continue inside the plan's authorization.
 
-> From here, the standard **Execute** rules apply
-> (`../execute/SKILL.md`): the per-task significance Dailybot report, the
-> plan-completion **milestone** golden rule, the Final Review (a)–(e) with the
-> one-time Executive Report offer, and — for orchestrator plans — orchestrator
-> task types (`create_child_dwp` / `integration_checkpoint` /
-> `execute_child_dwp`), manifest checks, and team-agents parallel groups (real
-> team agents, not subagents) with sequential fallback, each on demand. A
+> From here the standard **Execute** rules apply (`../execute/SKILL.md`),
+> each on demand: Dailybot reports, the Final Review (a)–(e) with the one-time
+> Executive Report offer, orchestrator task types and team-agents groups. A
 > **legacy** plan (three final tasks) resumes under its own shape — resume never
 > migrates it.
 
@@ -271,6 +288,9 @@ model, or another harness resumes from these files with Step 2.
 
 - **Same workspace:** the handoff artifacts above are already on disk; Step 2
   is the whole recovery.
+- **v6 plans:** the handoff artifact is the ledger export bundle — see
+  `v6.md` *Cross-agent and cold resume* (a missing `state.json` on the
+  receiving host is expected, not an incident).
 - **New machine / fresh clone:** `.dwp/` is gitignored by design, so a fresh
   `git clone` carries **no** plan data — report that honestly, never
   fabricate progress from commits. Transfer is explicit and manual

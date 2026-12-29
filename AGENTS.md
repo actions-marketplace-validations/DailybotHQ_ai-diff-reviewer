@@ -69,10 +69,12 @@ correctness, clarity, simplicity, and verified completion.
 | Performance | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Iteration-Aware Review | [docs/ITERATION_AWARENESS.md](docs/ITERATION_AWARENESS.md) |
 | v2 pin + platform notes | [docs/MIGRATION_v2.md](docs/MIGRATION_v2.md) |
+| v3 design records (RFCs) | [docs/rfc/v3/README.md](docs/rfc/v3/README.md) |
 | Docs index | [docs/README.md](docs/README.md) |
 | Skills & Agents Catalog | [.agents/docs/skills_agents_catalog.md](.agents/docs/skills_agents_catalog.md) |
 | Deep Work Plan skill | [.agents/skills/deepworkplan/SKILL.md](.agents/skills/deepworkplan/SKILL.md) |
 | Dailybot agent skill | [.agents/skills/dailybot/SKILL.md](.agents/skills/dailybot/SKILL.md) |
+| herdr-peers agent skill | [.agents/skills/herdr-peers/SKILL.md](.agents/skills/herdr-peers/SKILL.md) |
 
 ---
 
@@ -84,7 +86,7 @@ correctness, clarity, simplicity, and verified completion.
 - **Python 3.10+ standard library only.** No `requirements.txt`, no `pyproject.toml`, no virtualenv. Every dependency is a supply-chain question for every consumer.
 - **Composite GitHub Action** — not Docker, not Node. The runtime is whatever Python ships with `ubuntu-latest`.
 - **Single source file** for the runtime: `scripts/reviewer.py`. The simplicity is the feature.
-- **Runner × backend abstraction.** Six runners (`anthropic`, `openai` in-process; `claude-code`, `cursor`, `codex`, `grok` CLIs) and an `EndpointProfile` resolved from the optional `api-base` input (Anthropic, OpenAI, Azure Foundry, xAI, Z.ai, custom). Every backend URL comes from `resolve_endpoint_profile`; empty `api-base` keeps each runner byte-identical to earlier releases.
+- **Runner × backend abstraction.** Six runners (`anthropic`, `openai` in-process; `claude-code`, `cursor`, `codex`, `grok` CLIs) and an `EndpointProfile` resolved from the optional `api-base` input (Anthropic, OpenAI, Azure Foundry, xAI, Z.ai, custom). Every backend URL comes from `resolve_endpoint_profile`; an empty `api-base` selects the vendor's default endpoint (the v2 "byte-identical to earlier releases" promise ended with v3's request shape — BC-17, `docs/MIGRATION_v3.md`).
 
 ---
 
@@ -94,7 +96,8 @@ correctness, clarity, simplicity, and verified completion.
 .
 ├── action.yml                      # Composite-action contract (inputs/outputs/branding)
 ├── scripts/
-│   └── reviewer.py                 # All runtime logic — stdlib only
+│   ├── reviewer.py                 # All runtime logic — stdlib only
+│   └── check-public-hygiene.sh     # CI-only public-hygiene scan (allowlist: .public-hygiene-allow)
 ├── prompts/
 │   └── default.md                  # Bundled default system prompt (technology-agnostic)
 ├── examples/                       # Copy-paste workflow snippets for common setups
@@ -102,8 +105,10 @@ correctness, clarity, simplicity, and verified completion.
 ├── docs/                           # User-facing + contributor-facing documentation
 ├── .github/
 │   ├── workflows/                  # code_check, auto-release, release, self-review
-│   ├── scripts/                    # CI-only helpers (action.yml validator)
+│   ├── scripts/                    # CI-only helpers (action.yml validator, changelog tools)
 │   ├── ISSUE_TEMPLATE/             # Bug + feature issue forms
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── CODEOWNERS                  # Default reviewers (* @xergioalex)
 │   └── dependabot.yml              # Weekly GitHub Actions bumps
 ├── .agents/                        # Canonical AI-agent configuration (symlinked from .claude)
 │   ├── agents/                     # Sub-agent definitions
@@ -118,6 +123,9 @@ correctness, clarity, simplicity, and verified completion.
 ├── CLAUDE.md                       # Symlink → AGENTS.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
+├── CODE_OF_CONDUCT.md              # Contributor Covenant 2.1
+├── SECURITY.md                     # Private vulnerability reporting policy
+├── .public-hygiene-allow           # Allowlisted fake fixtures for the hygiene scan
 └── LICENSE                         # MIT
 ```
 
@@ -129,11 +137,13 @@ The real, runnable commands for local work on this repo. No install phase — Py
 
 | Purpose | Command |
 |---|---|
+| Public-hygiene scan (CI job `Public hygiene`; allowlist `.public-hygiene-allow`) | `bash scripts/check-public-hygiene.sh` |
 | Compile-check the runtime (MANDATORY before commit — [Rule #5](#5-compile-check-before-commit)) | `python3 -m py_compile scripts/reviewer.py` |
 | Run the full unit-test suite (stdlib `unittest`, no third-party runner) | `python3 -m unittest discover -s tests -v` |
 | Validate the `action.yml` public contract (CI parity — needs `pip install pyyaml`) | `python3 .github/scripts/validate_action.py` |
 | Parse `action.yml` (quick sanity check, needs `pip install pyyaml`) | `python3 -c 'import yaml; yaml.safe_load(open("action.yml"))'` |
 | Objectively verify DWP conformance | `bash .agents/skills/deepworkplan/verify/conformance.sh` |
+| Verify a v6/v7 plan (`conformance.sh` judges it by its own contract + journal records; the contract helper validates both generations) | `python3 .agents/skills/deepworkplan/shared/contract_v6.py validate-contract <plan>/contract.json` then `… validate-journal <plan>/journal.ndjson --contract <plan>/contract.json` |
 | Verify auth to Dailybot (never prompts, safe to run) | `dailybot status --auth` |
 
 Every one of these runs on a vanilla `ubuntu-latest` matching the CI environment ([`.github/workflows/code_check.yml`](.github/workflows/code_check.yml)) — if it passes locally, it passes in CI.
@@ -216,7 +226,7 @@ Whenever you change runtime behaviour:
 
 ### 8. SemVer for Releases (MANDATORY)
 
-Releases follow Semantic Versioning. Tags are `vX.Y.Z`. The `release.yml` workflow auto-updates the moving major tag for the current line (`v2`) on every `v2.x.y` release; consumers pinning `@v2` get patches and minor features automatically. Never delete a published tag — consumers pin to it.
+Releases follow Semantic Versioning. Tags are `vX.Y.Z`. The `release.yml` workflow auto-updates the moving major tag for the current line (`v3`) on every `v3.x.y` release; consumers pinning `@v3` get patches and minor features automatically (the frozen `v2` line is maintained from `release/v2` for six months — see [MIGRATION_v3](docs/MIGRATION_v3.md)). Never delete a published tag — consumers pin to it. **v3 adds an eval gate (BC-02):** `auto-release.yml` cuts a release only when `tests/eval/release_gate.py` finds a current, non-blocking `verdict/1.0` for the candidate's runtime + prompt; a missing or stale verdict skips the cut (see `docs/RELEASE_RECOVERY.md`).
 
 ### 9. Marketplace Branding Stable
 
@@ -228,7 +238,7 @@ The current values are:
 - `branding.icon: 'check-circle'`
 - `branding.color: 'purple'`
 
-**Repo slug ≠ Marketplace slug.** The git repo lives at `DailybotHQ/ai-diff-reviewer` and copy-paste examples pin against that path (`uses: DailybotHQ/ai-diff-reviewer@v2`). The Marketplace listing is a separate slug derived from `name:` — currently `ai-diff-reviewer`. The two are decoupled by design: consumers see the friendly name in Marketplace search; their workflows keep using the stable repo path.
+**Repo slug ≠ Marketplace slug.** The git repo lives at `DailybotHQ/ai-diff-reviewer` and copy-paste examples pin against that path (`uses: DailybotHQ/ai-diff-reviewer@v3`). The Marketplace listing is a separate slug derived from `name:` — currently `ai-diff-reviewer`. The two are decoupled by design: consumers see the friendly name in Marketplace search; their workflows keep using the stable repo path.
 
 The [Marketplace rename decision log](docs/STANDARDS.md#marketplace-rename-decision-log) records the release history and rationale.
 
@@ -280,7 +290,7 @@ The nine `dwp-*` / `skill-create` / `agent-create` entries are thin delegators t
 
 ## Deep Work Plan
 
-This repository ships the **Deep Work Plan (DWP)** methodology as an installed skill so any AI agent can plan, execute, and verify structured engineering work here. DWP rests on two pillars: **spec-driven development** (the plan is the spec — atomic tasks with binary validation gates) and **harness engineering** (the repository itself is the harness: `AGENTS.md`, `docs/`, `.agents/` kit, and the gitignored `.dwp/` state layer). DWP standard: 5.0.0 (onboarded 2026-07-04; upgraded 2026-09-13; skill 5.3.0).
+This repository ships the **Deep Work Plan (DWP)** methodology as an installed skill so any AI agent can plan, execute, and verify structured engineering work here. DWP rests on two pillars: **spec-driven development** (the plan is the spec — atomic tasks with binary validation gates) and **harness engineering** (the repository itself is the harness: `AGENTS.md`, `docs/`, `.agents/` kit, and the gitignored `.dwp/` state layer). DWP standard: 8.0.0 (onboarded 2026-07-04; upgraded 2026-09-13, 2026-10-01, 2026-10-09, 2026-10-11, 2026-10-12, 2026-10-13, 2026-10-25, 2026-11-15, 2026-11-16, 2026-11-17, 2026-11-19 and 2026-12-06; skill 8.1.4, vendored 2026-12-06). New plans use the v8 contract generation (`plan-contract/v8`: v7 plus the optional `autonomy` block) by default; existing v5, v6 and v7 plans keep their recorded generation and move only through an explicit, previewed migration. The addon registry is the tracked `.dwp/config.json` (`ai-diff-reviewer`, `dailybot`, `agentkit`, `herdr` enabled; `devcontainer`, `vim` declined — `.agents/skills/deepworkplan/spec/CONFIG.md`). The registry also records `decisions.debate` as `auto` (the pack default, CONFIG.md §3b): a plan's consequential decisions may be settled by a herdr-peers debate — `auto` authorizes nothing by itself; a debate additionally needs the plan's `agent_delegation` grant and the developer's approval of a plan that lists the debate.
 
 ### Deep Work Plans — invocation
 
@@ -297,13 +307,17 @@ Structured work runs through the local DWP flows (`.agents/commands/dwp-*` deleg
 | "upgrade the DWP skill / harness" | `/dwp-upgrade` (read-only until consent; then installs the accepted tag and re-onboards) |
 | ordinary direct edit ("fix this", "rename that") | done directly — never silently becomes a plan |
 
-Hosts without slash commands invoke the same flows by name (`#deepworkplan-create` or plain text). `trust`/`auto` authorizes unattended continuation within the requested flow; it is not a flow selector, and read-only routes stay read-only.
-
-The [DeepWorkPlan sub-skill reference](docs/AI_AGENT_ONBOARDING.md#deepworkplan-sub-skills) describes the nine flows.
+Hosts without slash commands invoke the same flows by name (`#deepworkplan-create` or plain text). `trust`/`auto` authorizes unattended continuation within the requested flow; it is not a flow selector, and read-only routes stay read-only. The nine flows: [sub-skill reference](docs/AI_AGENT_ONBOARDING.md#deepworkplan-sub-skills).
 
 ### Where plans live
 
-Deep Work Plan outputs — `plans/` (`PLAN_{name}/` directories) and `onboard/` (RECON.md + REPORT.md) — live under **`.dwp/`** at the repo root. That directory is **gitignored** (see [`.gitignore`](.gitignore)); plans are working artifacts, not tracked source. Full path convention: [.agents/skills/deepworkplan/shared/dwp-paths.md](.agents/skills/deepworkplan/shared/dwp-paths.md).
+Deep Work Plan outputs — `plans/` (`PLAN_<id>_<name>/` directories, numeric ID allocated per plan; older unnumbered `PLAN_{name}/` stay valid) and `onboard/` (RECON.md + REPORT.md) — live under **`.dwp/`** at the repo root. That directory is **gitignored** (see [`.gitignore`](.gitignore): `.dwp/*`); plans are working artifacts, not tracked source. The one tracked file is the addon registry `.dwp/config.json` (decisions, never secrets), so teammates and CI read the same one. Full path convention: [.agents/skills/deepworkplan/shared/dwp-paths.md](.agents/skills/deepworkplan/shared/dwp-paths.md).
+
+### Host and authority records (v6+)
+
+- **Host capabilities** (`stop_agent`, `meter_spend`, `meter_tokens`, `meter_wall_clock`, `cancel_children`, `model_routing`, `subagents`, `telemetry`): all `false` unless runtime support is verified; unstated means `false`, and limits the host cannot meter are advisory. `telemetry` is opt-in and stays `false` without consent.
+- **Authority:** developers author and approve plans. Unattended runs stop before a push to `main`, a release or publication, an external message or secret access unless authorized; prior authorization persists.
+- **Outcome checks:** acceptance criteria draw on the real commands in [Quick Commands](#quick-commands) and [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md).
 
 ### When to reach for it
 
@@ -338,7 +352,7 @@ This repo has the **AI Diff Reviewer addon** enabled in **Flow B** (local skill 
 
 **CI surface (this repo).** Consumer Flow B normally installs `.github/workflows/pr-review.yml` via the upstream `setup` sub-skill. This repository **is** the Action, so the dual-surface CI gate is the dogfood workflow [`.github/workflows/self-review.yml`](.github/workflows/self-review.yml) (`uses: ./` against the PR HEAD, label-gated on `ready`, stable gate job). Do **not** add a second consumer-style `pr-review.yml` here — that would double-review every PR. Provider secrets for the dogfood matrix: at least one of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CURSOR_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY` (Grok), `ZAI_CODING_API_KEY` (Claude Code on Z.ai GLM via `api-base`), or `AZURE_OPENAI_API_KEY` + the repo variables `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_MODEL_DAILY` (Codex on Azure Foundry); the in-process `openai` leg runs whenever `OPENAI_API_KEY` exists (opt out with the repo variable `SELF_REVIEW_OPENAI_CHAT=false`). Legs whose secret is absent are simply not in the matrix (see `self-review.yml`).
 
-**Optional post-CI companion (Flow B).** After a plan's PR has been pushed and self-review has posted, developers MAY invoke the upstream `apply-review` sub-skill to walk CI findings per-finding (apply / defer / skip) with explicit consent. Read-only by default; never commits or pushes. This is an available option during `/dwp-execute`, not a plan task file.
+**Optional post-CI companion (Flow B).** After a plan's PR has been pushed and self-review has posted, developers MAY invoke the upstream `apply-review` sub-skill to walk CI findings per-finding (apply / defer / skip) with explicit consent. Read-only by default; never commits or pushes. For the whole round in one step, the `address-review` sub-skill resolves the findings, repairs any other workflow the PR runs that is failing (codecheck, tests, an out-of-date branch), commits, pushes and re-arms the reviewer per the repo's gating (label toggle or push). This is an available option during `/dwp-execute`, not a plan task file.
 
 **Vendor-neutral reminder.** The core DWP methodology has zero dependency on this product. Declining the local reviewer elsewhere is allowed but recorded as a declared exception and reported non-conformant on that point until installed; enabling it here is dogfood + Final Review quality for plans that touch this codebase.
 
@@ -350,18 +364,19 @@ Reusable **Skills** (slash commands and one-shot workflows) and **Agents** (spec
 
 **This repo also ships a native skill of its own — [`ai-diff-reviewer`](skills/ai-diff-reviewer/SKILL.md)** — the local companion to the shipped GitHub Action. It lives at [`skills/ai-diff-reviewer/`](skills/ai-diff-reviewer/) in the ROOT (not under `.agents/`) because that is where [`skills.sh`](https://skills.sh) scans when consumers run `npx skills add DailybotHQ/ai-diff-reviewer --skill ai-diff-reviewer`. Two CI invariants guarantee action ↔ skill parity: (a) [`code_check.yml`](.github/workflows/code_check.yml) `Skills — prompt-sync invariant` job fails on PRs where `skills/ai-diff-reviewer/prompt.md` diverges from `prompts/default.md`; (b) [`auto-release.yml`](.github/workflows/auto-release.yml) re-syncs the byte-copy AND bumps the skill's frontmatter `version:` field on every release cut so `@v2.0.0` on both surfaces ships the same prompt. Frontmatter is validated in CI against the Open Agent Skills contract by [`scripts/validate-frontmatter.py`](scripts/validate-frontmatter.py) (adapted from the DailybotHQ/agent-skill validator). Consumers layer repo-specific overrides at `.review/extension.md` (auto-detected by the skill; same path can be referenced from CI via the action's `prompt-extension-file:` input for local ↔ CI parity). See [`docs/PROMPTS.md` § "Local coding-agent parity"](docs/PROMPTS.md) for the extension-authoring guide.
 
-Two other skills — [`deepworkplan`](.agents/skills/deepworkplan/SKILL.md) and [`dailybot`](.agents/skills/dailybot/SKILL.md) — are **vendored dogfood copies of upstream skills** (`DailybotHQ/deepworkplan-skill` and `DailybotHQ/agent-skill`), pinned via [`skills-lock.json`](skills-lock.json) at repo root. The lockfile is written by the [`skills.sh`](https://skills.sh) CLI (`npx skills`) and records the exact source repo + content hash for each vendored skill so any contributor can restore the same versions deterministically:
+Three other skills — [`deepworkplan`](.agents/skills/deepworkplan/SKILL.md), [`dailybot`](.agents/skills/dailybot/SKILL.md) and [`herdr-peers`](.agents/skills/herdr-peers/SKILL.md) — are **vendored dogfood copies of upstream skills** (`DailybotHQ/deepworkplan-skill`, `DailybotHQ/agent-skill` and `DailybotHQ/herdr-peers`), pinned via [`skills-lock.json`](skills-lock.json) at repo root. The lockfile is written by the [`skills.sh`](https://skills.sh) CLI (`npx skills`) and records the exact source repo + content hash for each vendored skill so any contributor can restore the same versions deterministically:
 
 ```bash
 # Restore vendored skills from the lockfile (idempotent — no-op if already up to date)
 npx skills experimental_install
 
 # Pull the latest upstream release into the vendored copy + rewrite the hash in the lockfile
-npx skills update deepworkplan dailybot
+npx skills update deepworkplan dailybot herdr-peers
 
 # Re-add a skill from scratch (e.g. after upstream renames the repo)
 npx skills add DailybotHQ/deepworkplan-skill --skill deepworkplan -y
 npx skills add DailybotHQ/agent-skill --skill dailybot -y
+npx skills add DailybotHQ/herdr-peers@v2.4.2 --skill herdr-peers -y
 ```
 
 The four in-house skills (`release`, `prompt-test`, `add-provider`, plus the agent personas) are **not** vendored — they're authored directly in this repo and not tracked by the lockfile.
@@ -388,7 +403,7 @@ The four in-house skills (`release`, `prompt-test`, `add-provider`, plus the age
 6. Send a PR that changes the prompt without a before/after comparison on a real PR.
 7. Print the API key (or any sensitive env var) to stdout — `redact_for_log` is the gate for tool-arg logging, but never `print(os.environ["AIPRR_API_KEY"])`.
 8. Bypass the existing 422 fallback path when adding a new submission code path — preserve graceful degradation.
-9. Increase `max_tokens` or `MAX_TURNS` defaults without estimating the cost-per-review impact and documenting it.
+9. Increase `max_tokens` or `MAX_TURNS` defaults without estimating the cost-per-review impact and documenting it. Since v3 the per-run turn budget comes from `BUDGET_MATRIX` (a row per risk tier, RFC-06) — change a row, not `DEFAULT_MAX_TURNS`, and re-run the Phase 4 per-tier campaign (`docs/PERFORMANCE.md § "Risk-tiered budgets"`) so the recall guard is re-measured.
 10. Add a new top-level `action.yml` input "just to support a one-off use case" — every input is a long-lived public contract.
 11. Hardcode anything that should be a constant — magic numbers, paths, severity ranks. The top of `scripts/reviewer.py` is the canonical place for runtime constants.
 12. Edit content in `.claude/...` or `CLAUDE.md` — both are symlinks. Edit the canonical paths under `.agents/...` and `AGENTS.md`.
@@ -467,33 +482,15 @@ For the full collaboration model — when to spawn sub-agents, how to coordinate
 
 ## Reading PR Review Comments
 
-This repository **dogfoods itself**: every PR is reviewed by the action it ships, via `.github/workflows/self-review.yml`. When applying review feedback:
-
-- Skip `isMinimized == true` comments (those are previous reviews collapsed by `collapse-previous`).
-- Anchor on the most recent `<!-- ai-pr-reviewer-marker -->` comment to identify the authoritative review SHA.
-- The action collapses prior reviews on every push, so reading all comments blindly will mix live and stale feedback.
-
-Full workflow + ready-to-copy GraphQL query: [docs/PR_REVIEW_WORKFLOW.md](docs/PR_REVIEW_WORKFLOW.md).
+This repo dogfoods itself (`self-review.yml`). When applying review feedback: skip `isMinimized == true` comments, anchor on the newest `<!-- ai-pr-reviewer-marker -->` (since v3 the single aggregate review also carries `<!-- ai-pr-reviewer-aggregate -->`), and prefer the `review-output/3.0` artifact over scraping the body. Full workflow + GraphQL query: [docs/PR_REVIEW_WORKFLOW.md](docs/PR_REVIEW_WORKFLOW.md).
 
 ## Small-Batch Delivery
 
-For larger initiatives (multi-provider rollout, prompt overhaul, output schema redesign):
-
-1. Pick only tasks whose dependencies are complete.
-2. 1–3 tightly related tasks per PR.
-3. Each PR self-reviewable via `self-review.yml`.
-4. Verify each batch before starting the next.
-5. Keep each batch publishable as a `vX.Y.Z` release behind clear changelog entries.
+For larger initiatives (multi-provider rollout, prompt overhaul, output schema redesign): pick only tasks whose dependencies are complete; ship 1–3 tightly related tasks per PR, each self-reviewable via `self-review.yml`; verify each batch before the next; keep each batch publishable as a `vX.Y.Z` release with clear changelog entries.
 
 ## Temporary Files (tmp/)
 
-The `tmp/` folder at project root is **git-ignored** and available for scratch
-work, inter-agent prompts, data exports, and temporary files. Agents can freely
-write to `tmp/` without affecting the repository.
-
-**Nothing inside `tmp/` is ever tracked or committed** — the whole folder is
-ignored by git. Write freely (scratch notes, inter-agent prompts, data exports,
-query results); it will never show up in `git status` or a diff.
+`tmp/` at the project root is **git-ignored** scratch space (notes, inter-agent prompts, data exports): nothing inside it is ever tracked or committed.
 
 ## License
 

@@ -1,5 +1,9 @@
 # ARCHETYPES.md — Repository Archetypes
 
+> **Version scope:** This is a retained v5.0.0 base document. The current
+> standard (8.0.0) also requires the applicable `V6_*.md` extensions, their
+> v7 additions and `LOOP_ENGINEERING.md`, indexed in [README.md](README.md). Existing v5 plans keep this document’s recorded rules.
+
 ## Abstract
 
 This document defines the **three archetypes** the DeepWorkPlan methodology
@@ -55,9 +59,9 @@ interpreted as in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
   symlinks.
 - Its DWP usage **MUST** stay within the single repository; orchestrator capability
   (`DWP_SPECIFICATION.md` §8) is typically unused.
-- Live examples: all five Dailybot product repos — `api-services`, `web-app`,
-  `chatbot-functions`, `discord-gateway`, `dailybot.com`
-  (`ORCHESTRATOR_MANIFEST.md` registry: "All 5 repos are the individual archetype").
+- Live examples: every product repository of the audited organization — an
+  API, a web app, serverless functions, a chat gateway and a marketing site —
+  is the individual archetype.
 
 ---
 

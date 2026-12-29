@@ -1,7 +1,7 @@
 ---
 name: ai-diff-reviewer
-description: Local & CI companion to the AI Diff Reviewer GitHub Action (DailybotHQ/ai-diff-reviewer). Router for five capabilities — (1) review the current branch's diff locally with the same methodology as the CI action; (2) generate a repo-tailored .review/extension.md (generate-extension); (3) install and configure the Action, and answer reference questions about any action.yml input (setup); (4) author a well-documented pull request from the branch's diff, syncing the branch with the remote base first (open-pr); (5) read the review CI posted on the open PR and walk through each finding to apply, defer or skip (apply-review). Auto-detects .review/extension.md and layers it on the shipped default prompt for local-CI parity. Use when the developer asks to review current changes or pre-flight before pushing, to customize the reviewer for this repo, how to set up AI Diff Reviewer or what an input does, to open, create or rewrite a PR, or what the CI review said and how to address its findings.
-version: "2.3.1"
+description: Local & CI companion to the AI Diff Reviewer GitHub Action (DailybotHQ/ai-diff-reviewer). Router for six capabilities — (1) review the current branch diff locally (same methodology as CI); (2) generate repo-tailored .review/extension.md overrides (generate-extension); (3) install and configure the Action, and answer action.yml input questions (setup); (4) author a documented pull request from the branch diff (open-pr); (5) read the CI review and walk findings to apply, defer or skip — read-only (apply-review); (6) close the loop in one invocation — resolve the CI review's findings (commits and pushes), repair the PR's other failing workflows (codecheck, tests, branch not up to date), and re-arm the reviewer per the repo label configuration (address-review). Auto-detects .review/extension.md. Use when the developer asks to review changes, customize the reviewer, set up the Action, open a PR, read the CI review, close the review loop (resolve, re-trigger, arm an unreviewed PR), or fix failing PR workflows.
+version: "3.4.5"
 documentation_url: https://github.com/DailybotHQ/ai-diff-reviewer/blob/main/skills/ai-diff-reviewer/SKILL.md
 user-invocable: true
 metadata: {"openclaw":{"emoji":"🔍","homepage":"https://github.com/DailybotHQ/ai-diff-reviewer","requires":{"anyBins":["git"]}}}
@@ -32,7 +32,7 @@ doesn't have it yet.
   you're ready — helps you install the Action in CI with sensible
   defaults for strictness, triggers, and external-contributor policy.
 
-**Five coordinated capabilities**, routed by intent:
+**Six coordinated capabilities**, routed by intent:
 
 | # | Capability | Sub-skill | Surface |
 |---|---|---|---|
@@ -40,7 +40,8 @@ doesn't have it yet.
 | 2 | Author repo-specific overrides (`.review/extension.md`) | [`generate-extension`](generate-extension/SKILL.md) | 🖥️ Local **+** ☁️ CI (shared file) |
 | 3 | Install the GitHub Action + write `pr-review.yml` | [`setup`](setup/SKILL.md) | ☁️ CI |
 | 4 | Draft the PR title + body from the diff | [`open-pr`](open-pr/SKILL.md) | 🖥️ Local → GitHub |
-| 5 | Read the CI review on the PR + walk through findings to apply/defer/skip | [`apply-review`](apply-review/SKILL.md) | ☁️ CI → 🖥️ Local |
+| 5 | Read the CI review on the PR (the v3 structured-output artifact first, review threads as the fallback) + walk through findings to apply/defer/skip | [`apply-review`](apply-review/SKILL.md) | ☁️ CI → 🖥️ Local |
+| 6 | Close the loop in one invocation: survey every workflow and check the PR runs, wait for the review on the current head, resolve its findings (apply → commit → push), repair the failing workflows (codecheck, tests, branch not up to date), and re-arm the reviewer the way this repo triggers it (label toggle or push) — arming the first round too when the PR was opened without its trigger label | [`address-review`](address-review/SKILL.md) | ☁️ CI → 🖥️ Local → ☁️ CI |
 
 Sub-skill 3 (`setup`) also doubles as the **reference manual** for
 every `action.yml` input via [`setup/reference.md`](setup/reference.md)
@@ -60,7 +61,7 @@ Source: <https://github.com/DailybotHQ/ai-diff-reviewer> · License: MIT
 
 ## Two supported flows: local-only or dual-surface
 
-The five sub-skills are **independent**. There is no ordering
+The six sub-skills are **independent**. There is no ordering
 requirement, and installing the CI GitHub Action is **NOT** a
 prerequisite for using this skill locally. Every consumer repo falls
 into one of two flows — pick the one that matches the repo's use case:
@@ -68,7 +69,7 @@ into one of two flows — pick the one that matches the repo's use case:
 | Flow | Use when | Sub-skills to run | Sub-skills to skip |
 |---|---|---|---|
 | **A. Local-only** | You want your coding agent to run the same review methodology on the branch you're working on right now, but you do NOT want the review to fire in CI on every PR. Common for personal repos, experimental repos, repos where the team hasn't opted into automated PR review yet. | **Optional but recommended:** `generate-extension` (once, to tailor `.review/extension.md`). Then the parent `run a local review` flow on every branch — works with or without an extension file (falls back to the shipped base prompt if Step 2.5 is declined). Optionally `open-pr` at the end. | `setup` — do NOT run it. It writes `.github/workflows/pr-review.yml`, which activates the CI Action. `apply-review` — nothing to apply (no CI review posts back to the PR without the Action installed). |
-| **B. Dual-surface** | You want both: pre-flight local review before pushing AND a full CI review on every PR, sharing the same methodology and severity model on both surfaces (CI may additionally dedup on round 2+ via IAR — see below). Recommended for team repos and anything production-facing. | `setup` (once, installs the CI Action + accepts the Step 5 handoff to `generate-extension`), then the parent `run a local review` flow on every branch. `open-pr` when the PR is ready. After push, once CI has posted its review, `apply-review` closes the loop (read the CI findings, walk through them, apply fixes). | Nothing — all five capabilities are used across the lifecycle. |
+| **B. Dual-surface** | You want both: pre-flight local review before pushing AND a full CI review on every PR, sharing the same methodology and severity model on both surfaces (CI may additionally dedup on round 2+ via IAR — see below). Recommended for team repos and anything production-facing. | `setup` (once, installs the CI Action + accepts the Step 5 handoff to `generate-extension`), then the parent `run a local review` flow on every branch. `open-pr` when the PR is ready. After push, once CI has posted its review, `apply-review` reads the findings, and `address-review` closes the whole loop (resolve the findings, repair any other red workflow the PR runs, commit, push, re-trigger the reviewer). | Nothing — all five capabilities are used across the lifecycle. |
 
 **Parity guarantee (Flow B).** When `setup` writes the workflow with
 `prompt-extension-file: .review/extension.md` wired in (default when
@@ -139,7 +140,7 @@ distinction only matters at first-time setup.
 npx skills add DailybotHQ/ai-diff-reviewer --skill ai-diff-reviewer
 
 # Or pin to a specific tag for reproducibility
-npx skills add DailybotHQ/ai-diff-reviewer@v2.1.0 --skill ai-diff-reviewer
+npx skills add DailybotHQ/ai-diff-reviewer@v3.1.0 --skill ai-diff-reviewer
 ```
 
 This vendors the skill into `.agents/skills/ai-diff-reviewer/` in the
@@ -167,6 +168,8 @@ here and is authoritative for routing.
 - "Do a pre-flight review before I push"
 - "Code review the diff against `main`"
 - "What would CI say about my current commits?"
+- "Review against `<rev>`", "review the range since `<rev>`",
+  `/ai-diff-reviewer --base <rev>` (explicit base — Step 1)
 
 **Generate-extension flow — triggers:**
 
@@ -204,6 +207,20 @@ here and is authoritative for routing.
 - "Which findings blocked the merge?"
 - "The bot posted a review — help me address it"
 
+**Address-review flow (close the loop in one invocation) — triggers:**
+
+- "Address the review and re-run", "resolve the reviewer comments and
+  toggle ready"
+- "Fix the review findings and re-trigger CI", "fix the failing workflows",
+  "make CI green and re-run the reviewer"
+- "Loop the review" / "run the review loop"
+- "The PR has no review yet — trigger it" (cold start — the arm covers both trigger modes)
+- A bare invocation with a fresh context — just "loop the review", no PR
+  number, nothing else — is fully specified: the current branch's PR is the
+  target, and if the review hasn't been triggered yet, arming it is part of
+  the loop. Route straight to
+  [`address-review`](address-review/SKILL.md).
+
 If the trigger is ambiguous (e.g. developer says "help me with the
 review" on a repo that has no `.review/extension.md` yet, or says
 "handle the PR" on a repo where a PR both needs a review AND has a
@@ -231,7 +248,9 @@ that help disambiguate:
   from a recent CI run. In that case, *"read the review"* usually means
   the CI review on the PR (apply-review flow), not a fresh local one.
   Ask once: *"Read the CI review that just landed on PR #N, or run a
-  new local review on your working tree?"*
+  new local review on your working tree?"* — *"loop the review"* /
+  *"address the review"* is NOT this ambiguity: explicit loop intent
+  routes to `address-review` unasked.
 - Developer just accepted a local review's findings and applied fixes
   → probably the open-pr flow (natural next step, first PR of the
   session).
@@ -257,7 +276,17 @@ four sibling sub-skills have their own procedures in their respective
 - [`generate-extension/SKILL.md`](generate-extension/SKILL.md) — author `.review/extension.md`
 - [`setup/SKILL.md`](setup/SKILL.md) — install the GitHub Action
 - [`open-pr/SKILL.md`](open-pr/SKILL.md) — author the PR title + body
-- [`apply-review/SKILL.md`](apply-review/SKILL.md) — read + apply the CI review posted on the PR
+- [`apply-review/SKILL.md`](apply-review/SKILL.md) — read + apply the CI review posted on the PR (artifact-first since v3: the `review-output/3.0` document carries findings, verification, refuted findings and the prior ledger; threads are the fallback)
+
+---
+
+## Dedicated orchestra reviewer
+
+When the lead assigns an independent review lane, read
+[`orchestra.md`](orchestra.md) before the default flow. It covers choosing a
+different vendor/account with `ak pick`, reviewing a frozen base/head range
+in the shared base checkout, returning findings through herdr-peers, and the
+lead's merge gate. The assignment does not expand this skill's write scope.
 
 ---
 
@@ -298,25 +327,58 @@ arbitrary bash), those come from the harness, not this skill.
 Run these to establish the review's inputs. Emit the JSON to your working
 context; do not print it to the user unless they ask.
 
+**Explicit base (`--base <rev>`).** When the request names a base revision —
+`--base <rev>`, "review against `<rev>`", "review the range since `<rev>`" —
+set `REVIEW_BASE` to that revision before running the block. Any revision git
+resolves to a commit works: a SHA, a tag, a branch, `HEAD~5`. A bare branch
+name means the **local** branch; pass `origin/<branch>` for the remote one.
+Requires git ≥ 2.24 (`--end-of-options`). It wins over the
+tracked upstream, so a Deep Work Plan Final Review can review exactly the
+plan's range (its starting commit) instead of whatever the branch tracks.
+Leave `REVIEW_BASE` empty for the default detection.
+
 ```bash
-# Base branch: prefer the tracked upstream's short name, fall back to `main`.
-BASE=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null | sed 's|.*/||')
-BASE="${BASE:-main}"
+REVIEW_BASE="${REVIEW_BASE:-}"   # from --base <rev>; empty = detect from the upstream
+
+if [ -n "$REVIEW_BASE" ]; then
+  # Explicit base: must resolve to a commit — never fall back silently.
+  # `--end-of-options` keeps a value starting with `-` from becoming an option;
+  # DIFF_BASE is the resolved SHA, so the commands below never see raw input.
+  if DIFF_BASE=$(git rev-parse --verify --quiet --end-of-options "${REVIEW_BASE}^{commit}"); then
+    BASE_LABEL="$REVIEW_BASE"
+  else
+    echo "ERROR: --base '${REVIEW_BASE}' does not resolve to a commit in this repository" >&2
+    DIFF_BASE=""
+  fi
+else
+  # Base branch: prefer the tracked upstream's short name, fall back to `main`.
+  BASE=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null | sed 's|.*/||')
+  BASE="${BASE:-main}"
+  DIFF_BASE="origin/${BASE}"
+  BASE_LABEL="$BASE"
+fi
 
 # Current branch + head SHA
 HEAD_BRANCH=$(git branch --show-current)
 HEAD_SHA=$(git rev-parse --short HEAD)
 
 # The three artifacts the review needs
-git diff --stat "origin/${BASE}...HEAD"    # summary of what changed
-git diff "origin/${BASE}...HEAD"           # the actual diff
-git log "origin/${BASE}..HEAD" --oneline   # the commit trail
+if [ -n "$DIFF_BASE" ]; then
+  git diff --stat "${DIFF_BASE}...HEAD"    # summary of what changed
+  git diff "${DIFF_BASE}...HEAD"           # the actual diff
+  git log "${DIFF_BASE}..HEAD" --oneline   # the commit trail
+fi
+[ -n "$DIFF_BASE" ]   # block exit status: non-zero when --base did not resolve
 ```
 
-If the diff is empty, tell the developer "no changes vs `<BASE>` — nothing
-to review" and stop. If `origin/${BASE}` doesn't exist (fresh clone,
-missing remote), fall back to `git merge-base main HEAD` and diff against
-that; note the fallback in the summary.
+If `--base` was given and did not resolve, report the error to the
+developer and stop — do not substitute the upstream. If the diff is empty,
+tell the developer "no changes vs `<BASE_LABEL>` — nothing to review" and
+stop. In the default mode only: if `origin/${BASE}` doesn't exist (fresh
+clone, missing remote), fall back to `git merge-base main HEAD` and diff
+against that; note the fallback in the summary. The three-dot diff compares
+against the merge base, so an explicit base that is an ancestor of `HEAD`
+(a plan's starting commit) yields exactly the commits made since it.
 
 ---
 
@@ -346,6 +408,7 @@ verbatim, and skip to Step 3.
 
 Announce the composed configuration in one line, e.g.
 `Reviewing feat/foo (a1b2c3d) against main. Base prompt + .review/extension.md.`
+(with `--base`, name the revision: `… against 5c1eef0 (--base) …`).
 
 The final composed prompt is what governs the review — the severity
 definitions, the "what NOT to comment on" rules, the output shape.
@@ -540,7 +603,7 @@ The **same file** should be referenced from your CI workflow's
 
 ```yaml
 # .github/workflows/pr-review.yml
-- uses: DailybotHQ/ai-diff-reviewer@v2
+- uses: DailybotHQ/ai-diff-reviewer@v3
   with:
     api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     github-token: ${{ secrets.GITHUB_TOKEN }}
